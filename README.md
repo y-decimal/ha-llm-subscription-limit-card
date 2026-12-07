@@ -35,6 +35,30 @@ history or statistics. No estimate is drawn without a recorded point.
 For hourly statistics, gaps shorter than one hour cannot be distinguished from
 bucket alignment and are not estimated; raw history uses a five-minute cutoff.
 
+## Several accounts on one chart
+
+Pass `entities` instead of `entity` to overlay several usage sensors. The first
+one is the **primary**: it defines the time axis, the forecast, the header value
+and the estimated history. The others are drawn as plain lines in palette
+colours, with their name and current value in the legend.
+
+```yaml
+type: custom:llm-subscription-limit-card
+title: OpenCode Go
+entities:
+  - sensor.opencode_go_monthly_usage_2
+  - sensor.opencode_backup_monthly_usage
+```
+
+The axis follows the primary account's window (rule "primary window"). If another
+account resets more than six hours apart, the subtitle says `⚠ windows differ`
+and that line is plotted where it really falls on the primary timeline — it may
+end short of, or run past, the chart's edge.
+
+Only the primary gets a forecast, a pace line and the over-limit shading; two
+projections on one chart say less than one. Estimated history and the fill are
+primary-only for the same reason.
+
 This is a new card type (`custom:llm-subscription-limit-card`), distinct from
 the older local `custom:usage-meter-card`, so existing dashboards remain
 unchanged and both can be loaded together.

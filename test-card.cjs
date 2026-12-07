@@ -100,4 +100,31 @@ set.call(badge, { states: { "sensor.next": { state: new Date(Date.now() + 60 * 1
 assert.equal(badge._pending, false);
 assert.ok(badge._refreshedUntil > Date.now(), "a landed poll shows the confirmation");
 
+// Multi-source: one primary plus extra series on a shared axis.
+const multi = Object.create(Card.prototype);
+multi.setConfig = Card.prototype.setConfig;
+multi.attachShadow = () => ({ innerHTML: "" });
+multi.shadowRoot = { innerHTML: "" };
+multi.setConfig({ entities: ["sensor.a", "sensor.b"] });
+assert.equal(multi.config.entity, "sensor.a", "first entity is primary");
+assert.equal(JSON.stringify(multi.config.entities), '["sensor.a","sensor.b"]');
+assert.throws(() => Object.create(Card.prototype).setConfig({}), /entity/);
+
+const mstart = Date.UTC(2026, 11, 1), mend = mstart + 10 * day;
+multi._hass = { states: {
+  "sensor.a": { state: "40", attributes: { resets_at: new Date(mend).toISOString(), window_started_at: new Date(mstart).toISOString() } },
+  "sensor.b": { state: "12", attributes: { resets_at: new Date(mend).toISOString(), window_started_at: new Date(mstart).toISOString(), friendly_name: "Backup usage" } },
+} };
+multi._points = [[mstart + 4 * day, 32], [mstart + 6 * day, 40]];
+multi._pointsSource = "statistics";
+multi._extras = [{ entity: "sensor.b", points: [[mstart + 4 * day, 8], [mstart + 6 * day, 12]], window: { start: mstart, end: mend } }];
+multi.clientWidth = 700;
+const ms = multi._svg({ percent: 40, projected: null, now: mstart + 6 * day }, { start: mstart, end: mend });
+assert.match(ms, /#1e88e5/, "extra series uses the palette colour");
+assert.match(ms, /fill="none" stroke="#1e88e5"/, "extra series is drawn as a line");
+const seriesSvg = multi._extraSeriesSvg((t) => t, (v) => v, { start: mstart, end: mend });
+assert.match(seriesSvg, /#1e88e5/);
+multi._extras = [];
+assert.equal(multi._extraSeriesSvg((t) => t, (v) => v, { start: mstart, end: mend }), "", "no extras, no extra paths");
+
 console.log("Card registration and visual form smoke tests passed");

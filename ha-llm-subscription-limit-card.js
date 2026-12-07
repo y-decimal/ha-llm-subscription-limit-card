@@ -30,6 +30,9 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
 // month says nothing about the month, and the extrapolation reads as an alarm.
 const EARLY_FRACTION = 0.10;
 
+// Extra series colours; the primary keeps the theme's usage green.
+const SERIES_COLOURS = ["#1e88e5", "#8e24aa", "#f4511e", "#00897b", "#d81b60", "#6d4c41"];
+
 const CSS = `
   :host {
     display: block;
@@ -62,6 +65,9 @@ const CSS = `
   .pill { display: inline-block; width: 4px; height: 13px; border-radius: 2px; }
   .pill.usage { background: var(--line-usage); }
   .pill.estimated { width: 13px; height: 0; border-top: 2px dotted var(--line-usage); border-radius: 0; }
+  .pill.series { width: 12px; height: 3px; border-radius: 2px; background: var(--series-colour, var(--line-usage)); }
+  .legend .item.series[hidden] { display: none; }
+  .legend .item.series .value { color: var(--primary-text-color); font-weight: 600; }
   .pill.forecast { background: var(--line-amber); }
   .pill.limit { background: var(--secondary-text-color); opacity: .7; }
   .empty { padding: 18px 4px; color: var(--secondary-text-color); font-size: 14px; }
@@ -100,11 +106,21 @@ class UsageMeterCard extends HTMLElement {
   }
 
   setConfig(config) {
-    if (!config || !config.entity) {
-      throw new Error("usage-meter-card: 'entity' is required");
+    if (!config) {
+      throw new Error("llm-subscription-limit-card: configuration is required");
     }
-    this.config = { title: "", subtitle: "", refresh_seconds: 300, ...config };
+    const entities = Array.isArray(config.entities) && config.entities.length
+      ? config.entities.filter(Boolean)
+      : (config.entity ? [config.entity] : []);
+    if (!entities.length) {
+      throw new Error("llm-subscription-limit-card: 'entity' or 'entities' is required");
+    }
+    this.config = { title: "", subtitle: "", refresh_seconds: 300, ...config, entities };
+    // The first entity stays the primary: it defines the window, the forecast
+    // and the header value, exactly as in single-source mode.
+    this.config.entity = entities[0];
     this._points = null;
+    this._extras = [];
     this._fetchKey = "";
     this._render();
   }
@@ -124,12 +140,11 @@ class UsageMeterCard extends HTMLElement {
   }
 
   _signature() {
-    const state = this._hass?.states?.[this.config.entity];
-    return [
-      state?.state,
-      state?.attributes?.checked_at,
-      Math.floor(Date.now() / 60000),
-    ].join("|");
+    const stamps = this.config.entities.map((id) => {
+      const state = this._hass?.states?.[id];
+      return `${state?.state}:${state?.attributes?.checked_at ?? ""}`;
+    });
+    return [...stamps, Math.floor(Date.now() / 60000)].join("|");
   }
 
   getCardSize() {
@@ -162,6 +177,17 @@ class UsageMeterCard extends HTMLElement {
 
   _window() {
     const a = this._attrs();
+    const end = Date.parse(a.resets_at);
+    let start = a.window_started_at ? Date.parse(a.window_started_at) : NaN;
+    if (!isFinite(start) && a.window_seconds) {
+      start = end - a.window_seconds * 1000;
+    }
+    if (!isFinite(start) || !isFinite(end) || end <= start) return null;
+    return { start, end };
+  }
+
+  _windowFor(entity) {
+    const a = this._hass?.states?.[entity]?.attributes || {};
     const end = Date.parse(a.resets_at);
     let start = a.window_started_at ? Date.parse(a.window_started_at) : NaN;
     if (!isFinite(start) && a.window_seconds) {
@@ -223,7 +249,7 @@ class UsageMeterCard extends HTMLElement {
   _maybeFetch() {
     const w = this._window();
     if (!w || !this._hass) return;
-    const key = `${this.config.entity}|${w.start}|${w.end}`;
+    const key = `${this.config.entities.join(",")}|${w.start}|${w.end}`;
     const stale = Date.now() - this._fetchedAt > 5 * 60 * 1000;
     if (this._fetching || (key === this._fetchKey && !stale)) return;
     this._fetchKey = key;
@@ -233,6 +259,12 @@ class UsageMeterCard extends HTMLElement {
 
   async _fetch(window) {
     this._fetching = true;
+    const extras = [];
+    for (const entity of this.config.entities.slice(1)) {
+      const own = this._windowFor(entity) || window;
+      extras.push({ entity, points: await this._fetchSeries(entity, own), window: own });
+    }
+    this._extras = extras;
     let points = [];
     let source = "statistics";
     if (!this._isShort(window)) {
@@ -256,6 +288,25 @@ class UsageMeterCard extends HTMLElement {
     this._render();
   }
 
+  async _fetchSeries(entity, window) {
+    let points = [];
+    if (!this._isShort(window)) {
+      try {
+        points = await this._statistics(window, entity);
+      } catch (error) {
+        points = [];
+      }
+    }
+    if (points.length < 2) {
+      try {
+        points = await this._history(window, entity);
+      } catch (error) {
+        points = [];
+      }
+    }
+    return points;
+  }
+
   // The recorder answers in mixed shapes: ISO strings over REST, epoch seconds
   // in the history websocket command, epoch milliseconds in the statistics one.
   _toMs(value) {
@@ -264,16 +315,16 @@ class UsageMeterCard extends HTMLElement {
     return Number.isFinite(parsed) ? parsed : NaN;
   }
 
-  async _statistics({ start, end }) {
+  async _statistics({ start, end }, entity = this.config.entity) {
     const result = await this._hass.callWS({
       type: "recorder/statistics_during_period",
       start_time: new Date(start).toISOString(),
       end_time: new Date(end).toISOString(),
-      statistic_ids: [this.config.entity],
+      statistic_ids: [entity],
       period: "hour",
       types: ["mean"],
     });
-    const rows = (result && result[this.config.entity]) || [];
+    const rows = (result && result[entity]) || [];
     return rows
       .filter((row) => row.mean !== null && row.mean !== undefined)
       .map((row) => [this._toMs(row.start), Number(row.mean)])
@@ -282,17 +333,17 @@ class UsageMeterCard extends HTMLElement {
       .filter(([t]) => Number.isFinite(t) && t >= start && t <= end);
   }
 
-  async _history({ start, end }) {
+  async _history({ start, end }, entity = this.config.entity) {
     const result = await this._hass.callWS({
       type: "history/history_during_period",
       start_time: new Date(start).toISOString(),
       end_time: new Date(end).toISOString(),
-      entity_ids: [this.config.entity],
+      entity_ids: [entity],
       minimal_response: true,
       no_attributes: true,
       significant_changes_only: false,
     });
-    const rows = (result && result[this.config.entity]) || [];
+    const rows = (result && result[entity]) || [];
     return rows
       .map((row) => [
         this._toMs(row.lu ?? row.lc ?? row.last_changed ?? row.last_updated),
@@ -406,7 +457,6 @@ class UsageMeterCard extends HTMLElement {
     const refs = this._ensureDom();
     refs.title.textContent = title;
     refs.num.textContent = `${percent}${unit}`;
-    refs.sub.textContent = subtitleParts.join(" · ");
     refs.status.textContent = status;
     refs.status.className = status ? `status ${statusClass}` : "status";
     refs.status.hidden = !status;
@@ -418,6 +468,23 @@ class UsageMeterCard extends HTMLElement {
     // No forecast series means no legend entry for it either.
     refs.legendForecast.hidden = !(info && info.projected !== null);
     refs.legendEstimated.hidden = !(window && info && this._estimatedHistory(window, info.now).length);
+    refs.seriesItems.innerHTML = (this._extras || []).map((series, index) => {
+      const colour = SERIES_COLOURS[index % SERIES_COLOURS.length];
+      const state = this._hass?.states?.[series.entity];
+      const value = state ? `${state.state}%` : "–";
+      const name = state?.attributes?.friendly_name || series.entity;
+      return `<span class="item series"><span class="pill series" style="--series-colour:${colour}"></span>`
+        + `<span class="series-name">${name}</span> <span class="value">${value}</span></span>`;
+    }).join("");
+    if (refs.sub) {
+      const primaryReset = window ? window.end : NaN;
+      const differs = (this._extras || []).some((series) => {
+        const end = Date.parse(this._hass?.states?.[series.entity]?.attributes?.resets_at);
+        return Number.isFinite(end) && Number.isFinite(primaryReset)
+          && Math.abs(end - primaryReset) > 6 * 3600 * 1000;
+      });
+      refs.sub.textContent = subtitleParts.join(" · ") + (differs ? " · ⚠ windows differ" : "");
+    }
 
     // Rebuild only the drawing, and only when something about it changed: the
     // chart box has a fixed height, so swapping its contents cannot make the
@@ -455,6 +522,7 @@ class UsageMeterCard extends HTMLElement {
           <span class="rate"></span>
           <span class="legend">
             <span class="item"><span class="pill usage"></span>Usage</span>
+            <span class="series-items"></span>
             <span class="item estimated" hidden><span class="pill estimated"></span>Estimated history</span>
             <span class="item forecast"><span class="pill forecast"></span>Forecast</span>
             <span class="item"><span class="pill limit"></span>Limit</span>
@@ -471,6 +539,7 @@ class UsageMeterCard extends HTMLElement {
       rate: pick(".rate"),
       legendForecast: pick(".legend .item.forecast"),
       legendEstimated: pick(".legend .item.estimated"),
+      seriesItems: pick(".legend .series-items"),
     };
     return this._refs;
   }
@@ -563,6 +632,22 @@ class UsageMeterCard extends HTMLElement {
         + `${points[i + 1][0].toFixed(1)},${points[i + 1][1].toFixed(1)}`;
     }
     return path;
+  }
+
+  _extraSeriesSvg(x, y, window) {
+    return (this._extras || []).map((series, index) => {
+      const colour = SERIES_COLOURS[index % SERIES_COLOURS.length];
+      const points = (series.points || [])
+        .filter(([t]) => Number.isFinite(t))
+        .map(([t, v]) => [x(t), y(v)]);
+      if (!points.length) return "";
+      const path = this._smoothPath(points);
+      const dot = points[points.length - 1];
+      return `<path d="${path}" fill="none" stroke="${colour}" stroke-width="2"`
+        + ` stroke-linejoin="round" stroke-linecap="round"/>`
+        + `<circle cx="${dot[0]}" cy="${dot[1]}" r="3.5" fill="${colour}"`
+        + ` stroke="var(--card-background-color)" stroke-width="2"/>`;
+    }).join("");
   }
 
   _svg(info, window) {
@@ -725,6 +810,7 @@ class UsageMeterCard extends HTMLElement {
       ${forecast}
       ${overLimit}
       ${estimateLine}
+      ${this._extraSeriesSvg(x, y, window)}
       ${usage}
       ${nowGuide}
       ${dots.join("")}
