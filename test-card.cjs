@@ -127,4 +127,21 @@ assert.match(seriesSvg, /#1e88e5/);
 multi._extras = [];
 assert.equal(multi._extraSeriesSvg((t) => t, (v) => v, { start: mstart, end: mend }), "", "no extras, no extra paths");
 
+// Labels: shared words are stripped; an explicit name always wins.
+const stub = () => ({ textContent: "", innerHTML: "", hidden: false, className: "" });
+const lab = Object.create(Card.prototype);
+lab.shadowRoot = { innerHTML: "", querySelector: stub };
+lab.setConfig({ entities: ["sensor.a", "sensor.b"] });
+lab._hass = { states: {
+  "sensor.a": { state: "1", attributes: { friendly_name: "OpenCode Go Monthly usage" } },
+  "sensor.b": { state: "2", attributes: { friendly_name: "OpenCode Backup Monthly usage" } },
+} };
+assert.equal(JSON.stringify(lab._labels()), '["OpenCode Go","OpenCode Backup"]');
+lab._hass.states["sensor.b"].attributes.friendly_name = "Something else";
+assert.equal(JSON.stringify(lab._labels()), '["OpenCode Go Monthly usage","Something else"]');
+lab.setConfig({ entities: [{ entity: "sensor.a", name: "Main" }, "sensor.b"] });
+assert.equal(lab._labels()[0], "Main", "explicit name wins");
+assert.equal(lab._seriesColour(0), "var(--line-usage)", "primary keeps the usage colour");
+assert.equal(lab._seriesColour(1), "#1e88e5");
+
 console.log("Card registration and visual form smoke tests passed");

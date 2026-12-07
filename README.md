@@ -50,6 +50,18 @@ entities:
   - sensor.opencode_backup_monthly_usage
 ```
 
+In multi mode the big number is replaced by a compact value row, so no single
+account claims the headline. Legend labels drop the words all series share —
+`OpenCode Go Monthly usage` and `OpenCode Backup Monthly usage` become
+`OpenCode Go` and `OpenCode Backup`. Give any series an explicit label instead:
+
+```yaml
+entities:
+  - entity: sensor.opencode_go_monthly_usage_2
+    name: Main account
+  - sensor.opencode_backup_monthly_usage
+```
+
 The axis follows the primary account's window (rule "primary window"). If another
 account resets more than six hours apart, the subtitle says `⚠ windows differ`
 and that line is plotted where it really falls on the primary timeline — it may

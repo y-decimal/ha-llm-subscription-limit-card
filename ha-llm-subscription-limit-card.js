@@ -49,6 +49,11 @@ const CSS = `
   .head { font-size: 20px; font-weight: 600; color: var(--primary-text-color); line-height: 1.2; }
   .head .num { font-weight: 600; }
   .sub { margin-top: 2px; font-size: 13px; color: var(--secondary-text-color); }
+  .values { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 4px; font-size: 14px; }
+  .values[hidden] { display: none; }
+  .values .value { display: inline-flex; align-items: center; gap: 6px; color: var(--secondary-text-color); }
+  .values .value b { color: var(--primary-text-color); font-weight: 600; }
+  .values .swatch { width: 10px; height: 3px; border-radius: 2px; background: var(--series-colour); }
   .status { margin-top: 10px; font-size: 14px; font-weight: 500; }
   .status[hidden] { display: none; }
   .status.warn { color: var(--warning-color, #e0a800); }
@@ -109,16 +114,22 @@ class UsageMeterCard extends HTMLElement {
     if (!config) {
       throw new Error("llm-subscription-limit-card: configuration is required");
     }
-    const entities = Array.isArray(config.entities) && config.entities.length
-      ? config.entities.filter(Boolean)
+    const raw = Array.isArray(config.entities) && config.entities.length
+      ? config.entities
       : (config.entity ? [config.entity] : []);
-    if (!entities.length) {
+    const series = raw
+      .map((item) => (typeof item === "string"
+        ? { entity: item }
+        : { entity: item?.entity, name: item?.name }))
+      .filter((item) => item.entity);
+    if (!series.length) {
       throw new Error("llm-subscription-limit-card: 'entity' or 'entities' is required");
     }
-    this.config = { title: "", subtitle: "", refresh_seconds: 300, ...config, entities };
+    this.config = { title: "", subtitle: "", refresh_seconds: 300, ...config, series };
+    this.config.entities = series.map((item) => item.entity);
     // The first entity stays the primary: it defines the window, the forecast
     // and the header value, exactly as in single-source mode.
-    this.config.entity = entities[0];
+    this.config.entity = this.config.entities[0];
     this._points = null;
     this._extras = [];
     this._fetchKey = "";
@@ -184,6 +195,33 @@ class UsageMeterCard extends HTMLElement {
     }
     if (!isFinite(start) || !isFinite(end) || end <= start) return null;
     return { start, end };
+  }
+
+  /* Labels: an explicit `name` wins. Otherwise use the friendly name with the
+     words every selected entity shares removed, so "OpenCode Go Monthly usage"
+     and "OpenCode Backup Monthly usage" read as "OpenCode Go" / "OpenCode Backup". */
+  _labels() {
+    const names = this.config.series.map((item, index) => item.name
+      || this._hass?.states?.[item.entity]?.attributes?.friendly_name
+      || item.entity);
+    if (names.length < 2) return names;
+    const words = names.map((name) => name.split(/\s+/));
+    const shortest = Math.min(...words.map((parts) => parts.length));
+    let shared = 0;
+    while (shared < shortest - 1) {
+      const candidate = words[0][words[0].length - 1 - shared].toLowerCase();
+      if (!words.every((parts) => parts[parts.length - 1 - shared].toLowerCase() === candidate)) break;
+      shared += 1;
+    }
+    if (!shared) return names;
+    return words.map((parts, index) => {
+      const kept = parts.slice(0, parts.length - shared).join(" ").trim();
+      return kept || names[index];
+    });
+  }
+
+  _seriesColour(index) {
+    return index === 0 ? "var(--line-usage)" : SERIES_COLOURS[(index - 1) % SERIES_COLOURS.length];
   }
 
   _windowFor(entity) {
@@ -455,8 +493,21 @@ class UsageMeterCard extends HTMLElement {
     const unit = st.attributes.unit_of_measurement || "%";
 
     const refs = this._ensureDom();
+    const labels = this._labels();
+    const multi = this.config.series.length > 1;
     refs.title.textContent = title;
-    refs.num.textContent = `${percent}${unit}`;
+    // In multi mode a single big number would claim to speak for every account.
+    refs.num.textContent = multi ? "" : `${percent}${unit}`;
+    refs.suffix.hidden = multi;
+    refs.values.hidden = !multi;
+    if (multi) {
+      refs.values.innerHTML = this.config.series.map((item, index) => {
+        const state = this._hass?.states?.[item.entity];
+        const value = state ? `${state.state}${unit}` : "–";
+        return `<span class="value" style="--series-colour:${this._seriesColour(index)}">`
+          + `<span class="swatch"></span>${labels[index]} <b>${value}</b></span>`;
+      }).join("");
+    }
     refs.status.textContent = status;
     refs.status.className = status ? `status ${statusClass}` : "status";
     refs.status.hidden = !status;
@@ -468,11 +519,13 @@ class UsageMeterCard extends HTMLElement {
     // No forecast series means no legend entry for it either.
     refs.legendForecast.hidden = !(info && info.projected !== null);
     refs.legendEstimated.hidden = !(window && info && this._estimatedHistory(window, info.now).length);
+    // The primary is already the "Usage" swatch; only extras get their own rows.
     refs.seriesItems.innerHTML = (this._extras || []).map((series, index) => {
-      const colour = SERIES_COLOURS[index % SERIES_COLOURS.length];
+      const position = index + 1;
+      const colour = this._seriesColour(position);
       const state = this._hass?.states?.[series.entity];
-      const value = state ? `${state.state}%` : "–";
-      const name = state?.attributes?.friendly_name || series.entity;
+      const value = state ? `${state.state}${unit}` : "–";
+      const name = labels[position] || series.entity;
       return `<span class="item series"><span class="pill series" style="--series-colour:${colour}"></span>`
         + `<span class="series-name">${name}</span> <span class="value">${value}</span></span>`;
     }).join("");
@@ -514,7 +567,8 @@ class UsageMeterCard extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>${CSS}</style>
       <ha-card>
-        <div class="head"><span class="title"></span> <span class="num"></span> used</div>
+        <div class="head"><span class="title"></span> <span class="num"></span><span class="suffix"> used</span></div>
+        <div class="values" hidden></div>
         <div class="sub"></div>
         <div class="status" hidden></div>
         <div class="chart"></div>
@@ -533,6 +587,8 @@ class UsageMeterCard extends HTMLElement {
     this._refs = {
       title: pick(".head .title"),
       num: pick(".head .num"),
+      suffix: pick(".head .suffix"),
+      values: pick(".values"),
       sub: pick(".sub"),
       status: pick(".status"),
       chart: pick(".chart"),
@@ -636,7 +692,7 @@ class UsageMeterCard extends HTMLElement {
 
   _extraSeriesSvg(x, y, window) {
     return (this._extras || []).map((series, index) => {
-      const colour = SERIES_COLOURS[index % SERIES_COLOURS.length];
+      const colour = this._seriesColour(index + 1);
       const points = (series.points || [])
         .filter(([t]) => Number.isFinite(t))
         .map(([t, v]) => [x(t), y(v)]);
