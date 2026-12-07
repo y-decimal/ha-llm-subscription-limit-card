@@ -90,14 +90,29 @@ class UsageMeterCard extends HTMLElement {
     return {
       schema: [
         { name: "entity", required: true, selector: { entity: { domain: "sensor" } } },
+        {
+          name: "entities",
+          selector: { entity: { domain: "sensor", multiple: true, reorder: true } },
+        },
         { name: "title", selector: { text: {} } },
         { name: "subtitle", selector: { text: {} } },
       ],
       computeLabel: (field) => ({
-        entity: "Usage sensor", title: "Title", subtitle: "Subtitle"
+        entity: "Primary usage sensor",
+        entities: "Also show",
+        title: "Title",
+        subtitle: "Subtitle",
       })[field.name],
-      computeHelper: (field) => field.name === "entity"
-        ? "Choose a percentage sensor with reset and window attributes." : undefined,
+      computeHelper: (field) => {
+        switch (field.name) {
+          case "entity":
+            return "The account that defines the axis, the forecast and the header.";
+          case "entities":
+            return "Extra accounts drawn on the same chart. Leave empty for a single-source card.";
+          default:
+            return undefined;
+        }
+      },
     };
   }
 
@@ -114,14 +129,19 @@ class UsageMeterCard extends HTMLElement {
     if (!config) {
       throw new Error("llm-subscription-limit-card: configuration is required");
     }
-    const raw = Array.isArray(config.entities) && config.entities.length
-      ? config.entities
-      : (config.entity ? [config.entity] : []);
-    const series = raw
-      .map((item) => (typeof item === "string"
-        ? { entity: item }
-        : { entity: item?.entity, name: item?.name }))
-      .filter((item) => item.entity);
+    const normalise = (item) => (typeof item === "string"
+      ? { entity: item }
+      : { entity: item?.entity, name: item?.name });
+    const listed = Array.isArray(config.entities) ? config.entities.map(normalise) : [];
+    const primary = typeof config.entity === "string" && config.entity ? config.entity : null;
+    // `entity` is the primary; `entities` adds series. Without `entity`, the
+    // first entry of `entities` becomes primary, so a list-only config works.
+    const series = primary
+      ? [{ entity: primary }, ...listed.filter((item) => item.entity && item.entity !== primary)]
+      : listed.filter((item) => item.entity);
+    if (config.entity && Array.isArray(config.entity)) {
+      throw new Error("llm-subscription-limit-card: 'entity' must be a single entity id");
+    }
     if (!series.length) {
       throw new Error("llm-subscription-limit-card: 'entity' or 'entities' is required");
     }

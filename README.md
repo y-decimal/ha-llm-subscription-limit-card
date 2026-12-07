@@ -37,10 +37,23 @@ bucket alignment and are not estimated; raw history uses a five-minute cutoff.
 
 ## Several accounts on one chart
 
-Pass `entities` instead of `entity` to overlay several usage sensors. The first
-one is the **primary**: it defines the time axis, the forecast, the header value
-and the estimated history. The others are drawn as plain lines in palette
-colours, with their name and current value in the legend.
+Pick the account in **Primary usage sensor** and add others under **Also show**
+in the card's visual editor. In YAML that is `entity` plus `entities`:
+
+```yaml
+type: custom:llm-subscription-limit-card
+entity: sensor.opencode_go_monthly_usage_2
+entities:
+  - sensor.opencode_backup_monthly_usage
+```
+
+The primary defines the time axis, the forecast and the estimated history; the
+others are drawn as plain lines in palette colours, with their name and current
+value in the legend. Leaving `entities` empty gives an ordinary single-source
+card.
+
+`entities` alone also works — the first entry then becomes primary — which is
+how the dashboard was configured before the editor gained the field.
 
 ```yaml
 type: custom:llm-subscription-limit-card

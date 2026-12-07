@@ -13,7 +13,10 @@ const Card = registry.get("llm-subscription-limit-card");
 assert.ok(Card);
 assert.equal(registry.has("usage-meter-card"), false);
 const form = Card.getConfigForm();
-assert.deepEqual(Array.from(form.schema, (field) => field.name), ["entity", "title", "subtitle"]);
+assert.equal(
+  JSON.stringify(Array.from(form.schema, (field) => field.name)),
+  '["entity","entities","title","subtitle"]'
+);
 const hass = { states: { "sensor.go": { attributes: { resets_at: "2026-12-01T00:00:00Z" } } } };
 assert.equal(Card.getStubConfig(hass, ["sensor.go"], []).entity, "sensor.go");
 assert.equal(context.window.customCards[0].type, "llm-subscription-limit-card");
@@ -143,5 +146,15 @@ lab.setConfig({ entities: [{ entity: "sensor.a", name: "Main" }, "sensor.b"] });
 assert.equal(lab._labels()[0], "Main", "explicit name wins");
 assert.equal(lab._seriesColour(0), "var(--line-usage)", "primary keeps the usage colour");
 assert.equal(lab._seriesColour(1), "#1e88e5");
+
+// `entity` is the primary, `entities` adds series; list-only still works.
+const mixed = Object.create(Card.prototype);
+mixed.shadowRoot = { innerHTML: "", querySelector: stub };
+mixed.setConfig({ entity: "sensor.a", entities: ["sensor.b", { entity: "sensor.c", name: "Third" }] });
+assert.equal(mixed.config.entity, "sensor.a");
+assert.equal(JSON.stringify(mixed.config.entities), '["sensor.a","sensor.b","sensor.c"]');
+assert.equal(mixed.config.series[2].name, "Third");
+mixed.setConfig({ entity: "sensor.a", entities: ["sensor.a", "sensor.b"] });
+assert.equal(mixed.config.entities.length, 2, "primary is not duplicated when listed again");
 
 console.log("Card registration and visual form smoke tests passed");
