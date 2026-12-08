@@ -261,4 +261,23 @@ assert.equal(phrase.text, `Limit reached — ${rows._resetPhrase(ownA, Date.now(
 assert.match(phrase.text, new RegExp(rows._fmtDate(resetA)), "uses the source's own reset, not the axis end");
 assert.equal(rows._window().end, resetB, "axis still spans to the latest reset");
 
+// A series projected past 100 % must render its crossing guide (regression:
+// an undefined innerH threw here and blanked the whole card).
+const over = Object.create(Card.prototype);
+over.shadowRoot = { innerHTML: "", querySelector: stub };
+over.setConfig({ entity: "sensor.a", entities: ["sensor.b"] });
+over._hass = { states: {
+  "sensor.a": { state: "90", attributes: { window_started_at: new Date(mstart).toISOString(), resets_at: new Date(mend).toISOString() } },
+  "sensor.b": { state: "11", attributes: { window_started_at: new Date(mstart).toISOString(), resets_at: new Date(mend).toISOString() } },
+} };
+over._points = [[mstart, 0], [mstart + 6 * day, 90]];
+over._pointsSource = "statistics";
+over._extras = [{ entity: "sensor.b", points: [[mstart, 0], [mstart + 4 * day, 11]], source: "statistics", window: { start: mstart, end: mend } }];
+over.clientWidth = 700;
+let overSvg;
+assert.doesNotThrow(() => {
+  overSvg = over._svg({ percent: 90, projected: 115, now: mstart + 6 * day, eta: mstart + 8 * day }, { start: mstart, end: mend });
+}, "multi renderer handles a projection above 100 %");
+assert.match(overSvg, /stroke-dasharray="4 4"/, "crossing guide drawn per series");
+
 console.log("Card registration and visual form smoke tests passed");

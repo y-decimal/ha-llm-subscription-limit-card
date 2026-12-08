@@ -730,7 +730,7 @@ class UsageMeterCard extends HTMLElement {
      line, its own estimate, its own dashed forecast and its end dot, in its own
      colour, without the area fills and shading that only work for one line. */
   _multiSvg(info, window, geometry) {
-    const { x, y, xNow, yMax, pad, width } = geometry;
+    const { x, y, xNow, yMax, pad, innerH, width } = geometry;
     const right = width - pad.r;
     const marks = [];
     const all = [
