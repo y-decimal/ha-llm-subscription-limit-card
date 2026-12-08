@@ -64,7 +64,8 @@ const CSS = `
   .chart svg { display: block; width: 100%; height: 230px; }
   .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 16px;
           margin-top: 6px; font-size: 13px; color: var(--secondary-text-color); }
-  .legend { display: flex; align-items: center; gap: 14px; }
+  .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+  .series-items { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
   .legend span.item { display: inline-flex; align-items: center; gap: 6px; }
   .legend span.item[hidden] { display: none; }
   .pill { display: inline-block; width: 4px; height: 13px; border-radius: 2px; }
@@ -719,7 +720,13 @@ class UsageMeterCard extends HTMLElement {
     const innerH = height - pad.t - pad.b;
 
     const projected = info.projected !== null ? info.projected : info.percent;
-    const yMax = Math.max(100, Math.ceil(Math.max(info.percent, projected, 100) / 50) * 50);
+    // Cap the axis: a bursty window can project 400 %, and letting the axis
+    // follow it squashes the part of the line anyone actually reads. Usage
+    // itself stays on top if it ever exceeds the cap.
+    const peak = Math.max(info.percent, 100);
+    const wanted = Math.max(peak, projected);
+    const rounding = Math.max(150, Math.ceil(peak / 50) * 50);
+    const yMax = Math.min(Math.max(100, Math.ceil(wanted / 50) * 50), rounding);
     const x = (ts) => pad.l + ((ts - window.start) / (window.end - window.start)) * innerW;
     const y = (v) => pad.t + innerH - (Math.max(0, Math.min(v, yMax)) / yMax) * innerH;
     const xEnd = x(window.end);
@@ -842,7 +849,7 @@ class UsageMeterCard extends HTMLElement {
       }
       dots.push(`<circle cx="${xEnd}" cy="${y(projected)}" r="4" fill="var(--line-amber)"
         stroke="var(--card-background-color)" stroke-width="2"/>`);
-      dots.push(`<text x="${xEnd - 6}" y="${y(projected) - 10}" text-anchor="end" font-size="12"
+      dots.push(`<text x="${xEnd - 6}" y="${Math.max(pad.t + 10, y(projected) - 10)}" text-anchor="end" font-size="12"
         font-weight="600" fill="var(--line-amber)">${Math.round(projected)}%</text>`);
     }
 

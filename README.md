@@ -26,6 +26,11 @@ It uses recorder history/statistics when available. Forecasts are linear
 estimates, not provider predictions, and monthly start dates may be estimates.
 The five-hour window does not show a forecast.
 
+The vertical axis is capped at 150 %. A bursty window can project several
+hundred percent, and scaling the axis to that flattens the part of the curve
+worth reading; the forecast line simply runs into the top of the chart instead.
+If usage itself ever passes 150 %, the axis follows it.
+
 When recorded data starts after the beginning of the window, the card draws a
 dotted green **Estimated history** line and a faint, hatched shaded area up to the first
 recorded reading. The curve assumes a zero start and an average pace to that

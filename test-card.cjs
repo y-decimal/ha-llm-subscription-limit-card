@@ -181,4 +181,28 @@ assert.equal(changed[0].names["sensor.b"], "Backup");
 assert.equal(JSON.stringify(changed[0].entities), '["sensor.b"]');
 assert.equal("label__sensor.a" in changed[0], false, "label keys are not left in the config");
 
+// The y axis stops at 150 % however wild the projection is.
+const scaled = Object.create(Card.prototype);
+scaled.shadowRoot = { innerHTML: "", querySelector: stub };
+scaled.setConfig({ entity: "sensor.a" });
+scaled._hass = { states: {
+  "sensor.a": { state: "71", attributes: { resets_at: new Date(mend).toISOString(), window_started_at: new Date(mstart).toISOString() } },
+} };
+scaled._points = [];
+scaled._extras = [];
+scaled.clientWidth = 700;
+const wild = scaled._svg(
+  { percent: 71, projected: 452, now: mstart + 4 * day, eta: mstart + 5 * day },
+  { start: mstart, end: mend },
+);
+assert.match(wild, />150%</, "axis tops out at 150 %");
+assert.doesNotMatch(wild, />500%</);
+assert.doesNotMatch(wild, />450%</);
+const calm = scaled._svg(
+  { percent: 40, projected: 80, now: mstart + 4 * day, eta: null },
+  { start: mstart, end: mend },
+);
+assert.match(calm, />100%</);
+assert.doesNotMatch(calm, />150%</, "a calm window keeps its own scale");
+
 console.log("Card registration and visual form smoke tests passed");
