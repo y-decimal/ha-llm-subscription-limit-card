@@ -299,7 +299,8 @@ class UsageMeterCard extends HTMLElement {
     const extras = [];
     for (const entity of this.config.entities.slice(1)) {
       const own = this._windowFor(entity) || window;
-      extras.push({ entity, points: await this._fetchSeries(entity, own), window: own });
+      const fetched = await this._fetchSeries(entity, own);
+      extras.push({ entity, points: fetched.points, source: fetched.source, window: own });
     }
     this._extras = extras;
     let points = [];
@@ -327,6 +328,7 @@ class UsageMeterCard extends HTMLElement {
 
   async _fetchSeries(entity, window) {
     let points = [];
+    let source = "statistics";
     if (!this._isShort(window)) {
       try {
         points = await this._statistics(window, entity);
@@ -335,13 +337,14 @@ class UsageMeterCard extends HTMLElement {
       }
     }
     if (points.length < 2) {
+      source = "history";
       try {
         points = await this._history(window, entity);
       } catch (error) {
         points = [];
       }
     }
-    return points;
+    return { points, source };
   }
 
   // The recorder answers in mixed shapes: ISO strings over REST, epoch seconds
@@ -499,10 +502,10 @@ class UsageMeterCard extends HTMLElement {
     refs.num.textContent = multi ? "" : `${percent}${unit}`;
     refs.suffix.hidden = multi;
 
-    refs.status.textContent = status;
+    refs.status.textContent = multi ? "" : status;
     refs.status.className = status ? `status ${statusClass}` : "status";
-    refs.status.hidden = !status;
-    refs.rate.textContent =
+    refs.status.hidden = multi || !status;
+    refs.rate.textContent = multi ? "" :
       ratePerDay !== null && isFinite(ratePerDay) && !(info && (info.early || info.reached || info.short))
         ? `Averaging ${Math.round(ratePerDay * 10) / 10} % a day`
         : "";
@@ -611,8 +614,8 @@ class UsageMeterCard extends HTMLElement {
   /* Visual-only estimate between the window start and its first recorded
      point. Anchoring to that point gives a continuous join; it is not a claim
      that the user's real usage followed this curve. Never save these values. */
-  _estimatedHistory(window, now) {
-    const first = (this._points || [])
+  _estimatedHistory(window, now, points = this._points, source = this._pointsSource) {
+    const first = (points || [])
       .filter(([t, v]) => Number.isFinite(t) && Number.isFinite(v)
         && t >= window.start && t <= Math.min(now, window.end) && v >= 0 && v <= 100)
       .sort((a, b) => a[0] - b[0])[0];
@@ -620,20 +623,20 @@ class UsageMeterCard extends HTMLElement {
     const gap = first[0] - window.start;
     // Hourly buckets cannot prove a gap smaller than their own resolution.
     // Raw history remains subject to the existing five-minute threshold.
-    const threshold = this._pointsSource === "statistics" ? 60 * 60 * 1000 : 5 * 60 * 1000;
+    const threshold = source === "statistics" ? 60 * 60 * 1000 : 5 * 60 * 1000;
     if (gap < threshold) return [];
     const count = Math.max(4, Math.min(32, Math.ceil(gap / 86400000)));
-    const points = [];
+    const estimate = [];
     for (let i = 0; i <= count; i += 1) {
       const f = i / count;
       // A fixed, bounded wobble: zero at either end and small enough to
       // preserve a nondecreasing trajectory. It never flickers on refresh.
       const variation = 0.04 * Math.sin(2 * Math.PI * f);
-      points.push([window.start + gap * f, first[1] * (f + variation)]);
+      estimate.push([window.start + gap * f, first[1] * (f + variation)]);
     }
-    points[0] = [window.start, 0];
-    points[points.length - 1] = [...first];
-    return points;
+    estimate[0] = [window.start, 0];
+    estimate[estimate.length - 1] = [...first];
+    return estimate;
   }
 
   /* Monotone cubic interpolation (Fritsch–Carlson) through the samples, in
@@ -676,6 +679,79 @@ class UsageMeterCard extends HTMLElement {
         + `${points[i + 1][0].toFixed(1)},${points[i + 1][1].toFixed(1)}`;
     }
     return path;
+  }
+
+  /* Multi-source drawing. No series is privileged: each gets its measured
+     line, its own estimate, its own dashed forecast and its end dot, in its own
+     colour, without the area fills and shading that only work for one line. */
+  _multiSvg(info, window, geometry) {
+    const { x, y, xNow, yMax, pad, innerH, width } = geometry;
+    const right = width - pad.r;
+    const marks = [];
+    const all = [
+      { entity: this.config.entity, points: this._points, source: this._pointsSource, window },
+      ...(this._extras || []),
+    ];
+    all.forEach((series, index) => {
+      const colour = this._seriesColour(index);
+      const state = this._hass?.states?.[series.entity];
+      const percent = Number(state?.state);
+      const span = series.window.end - series.window.start;
+
+      let pts = (series.points || [])
+        .filter(([t]) => Number.isFinite(t) && t >= series.window.start && t <= info.now);
+      if (span > 2 * 86400000) pts = this._dailyPoints(pts);
+      if (pts.length && pts[pts.length - 1][0] < info.now && Number.isFinite(percent)) {
+        pts = [...pts, [info.now, percent]];
+      }
+      const pixels = pts.map(([t, v]) => [x(t), y(v)]);
+      if (pixels.length > 1) {
+        marks.push(`<path d="${this._smoothPath(pixels)}" fill="none" stroke="${colour}"`
+          + ` stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`);
+      }
+
+      const estimate = this._estimatedHistory(series.window, info.now, pts, series.source);
+      const estimatePixels = estimate.map(([t, v]) => [x(t), y(v)]);
+      if (estimatePixels.length > 1) {
+        marks.push(`<path d="${this._smoothPath(estimatePixels)}" fill="none" stroke="${colour}"`
+          + ` stroke-width="2" stroke-dasharray="2 4" opacity="0.75" stroke-linecap="round"/>`);
+      }
+
+      if (Number.isFinite(percent) && percent < 100 && !this._isShort(series.window)) {
+        const fraction = (info.now - series.window.start) / span;
+        if (fraction >= EARLY_FRACTION) {
+          const projected = percent / fraction;
+          let x2 = Math.min(x(series.window.end), right);
+          let y2 = y(projected);
+          if (projected > yMax) {
+            const rise = projected - percent;
+            const cut = rise > 0 ? (yMax - percent) / rise : 1;
+            x2 = Math.min(x(info.now + Math.max(0, Math.min(1, cut)) * (series.window.end - info.now)), right);
+            y2 = y(yMax);
+          }
+          marks.push(`<line x1="${xNow.toFixed(1)}" y1="${y(percent).toFixed(1)}"`
+            + ` x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${colour}"`
+            + ` stroke-width="2" stroke-dasharray="5 4" opacity="0.9" stroke-linecap="round"/>`);
+          marks.push(`<circle cx="${x2.toFixed(1)}" cy="${y2.toFixed(1)}" r="3" fill="${colour}"`
+            + ` stroke="var(--card-background-color)" stroke-width="1.5"/>`);
+        }
+      }
+
+      if (Number.isFinite(percent)) {
+        marks.push(`<circle cx="${xNow.toFixed(1)}" cy="${y(percent).toFixed(1)}" r="3.5" fill="${colour}"`
+          + ` stroke="var(--card-background-color)" stroke-width="2"/>`);
+      }
+    });
+
+    const guide = `<line x1="${xNow}" y1="${pad.t}" x2="${xNow}" y2="${pad.t + innerH}"
+      stroke="var(--secondary-text-color)" stroke-width="1" stroke-dasharray="4 4" opacity="0.5"/>`;
+
+    return `<svg viewBox="0 0 ${width} ${geometry.height}" height="${geometry.height}"
+        preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+      ${geometry.grid.join("")}
+      ${marks.join("")}
+      ${guide}
+    </svg>`;
   }
 
   _extraSeriesSvg(x, y, window) {
@@ -741,6 +817,12 @@ class UsageMeterCard extends HTMLElement {
       grid.push(`<text x="${x(tick)}" y="${height - 6}" text-anchor="middle" font-size="11"
         fill="var(--secondary-text-color)">${this._fmtTick(tick, shortWindow)}</text>`);
     });
+
+    // Several accounts share one axis and are drawn identically; the single
+    // series case keeps its richer treatment below.
+    if ((this.config?.series?.length || 1) > 1) {
+      return this._multiSvg(info, window, { x, y, xNow, yMax, pad, innerH, width, height, grid });
+    }
 
     // real usage, clipped to the window and to now; long windows are drawn at
     // daily resolution like the console's own chart

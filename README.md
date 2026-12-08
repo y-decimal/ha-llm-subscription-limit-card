@@ -52,10 +52,15 @@ entities:
   - sensor.opencode_backup_monthly_usage
 ```
 
-The primary defines the time axis, the forecast and the estimated history; the
-others are drawn as plain lines in palette colours, with their name and current
-value in the legend. Leaving `entities` empty gives an ordinary single-source
-card.
+Every source is drawn the same way: its measured line, its own estimated history,
+its own dashed forecast and its own colour. Nothing is privileged. The first
+sensor only decides the **time axis** — if the accounts' windows differ, the
+subtitle says `⚠ windows differ` and each line simply ends where its own window
+does.
+
+With several sources the area fills, the hatched forecast band and the
+over-limit wedge are dropped: they only read correctly for one curve. The
+single-source card keeps them.
 
 `entities` alone also works — the first entry then becomes primary — which is
 how the dashboard was configured before the editor gained the field.
