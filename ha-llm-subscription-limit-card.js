@@ -730,7 +730,7 @@ class UsageMeterCard extends HTMLElement {
      line, its own estimate, its own dashed forecast and its end dot, in its own
      colour, without the area fills and shading that only work for one line. */
   _multiSvg(info, window, geometry) {
-    const { x, y, xNow, yMax, pad, innerH, width } = geometry;
+    const { x, y, xNow, yMax, pad, width } = geometry;
     const right = width - pad.r;
     const marks = [];
     const all = [
@@ -819,14 +819,12 @@ class UsageMeterCard extends HTMLElement {
       }
     });
 
-    const guide = `<line x1="${xNow}" y1="${pad.t}" x2="${xNow}" y2="${pad.t + innerH}"
-      stroke="var(--secondary-text-color)" stroke-width="1" stroke-dasharray="4 4" opacity="0.5"/>`;
-
+    // No vertical "now" guide: each series already ends in a dot there, and the
+    // chart carries enough dashed lines without it.
     return `<svg viewBox="0 0 ${width} ${geometry.height}" height="${geometry.height}"
         preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
       ${geometry.grid.join("")}
       ${marks.join("")}
-      ${guide}
     </svg>`;
   }
 

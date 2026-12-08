@@ -125,6 +125,11 @@ assert.match(ms, /#1e88e5/, "extra series uses the palette colour");
 assert.match(ms, /fill="none" stroke="#1e88e5"/, "extra series is drawn as a line");
 assert.match(ms, /stroke="var\(--line-usage\)"/, "primary is drawn in the same style");
 assert.doesNotMatch(ms, /usage-hatch/, "multi mode has no hatch or shaded areas");
+assert.doesNotMatch(
+  ms,
+  /stroke="var\(--secondary-text-color\)" stroke-width="1" stroke-dasharray="4 4"/,
+  "multi mode draws no vertical now guide"
+);
 assert.doesNotMatch(ms, /--usage-overlimit/, "multi mode has no over-limit wedge");
 assert.ok(
   /stroke="#1e88e5" stroke-width="2" stroke-dasharray="6 4"/.test(ms),
