@@ -86,34 +86,8 @@ class UsageMeterCard extends HTMLElement {
     return { entity: suitable || "sensor.select_usage_sensor" };
   }
 
-  static getConfigForm() {
-    return {
-      schema: [
-        { name: "entity", required: true, selector: { entity: { domain: "sensor" } } },
-        {
-          name: "entities",
-          selector: { entity: { domain: "sensor", multiple: true, reorder: true } },
-        },
-        { name: "title", selector: { text: {} } },
-        { name: "subtitle", selector: { text: {} } },
-      ],
-      computeLabel: (field) => ({
-        entity: "Primary usage sensor",
-        entities: "Also show",
-        title: "Title",
-        subtitle: "Subtitle",
-      })[field.name],
-      computeHelper: (field) => {
-        switch (field.name) {
-          case "entity":
-            return "The account that defines the axis, the forecast and the header.";
-          case "entities":
-            return "Extra accounts drawn on the same chart. Leave empty for a single-source card.";
-          default:
-            return undefined;
-        }
-      },
-    };
+  static getConfigElement() {
+    return document.createElement("llm-subscription-limit-card-editor");
   }
 
   constructor() {
@@ -125,23 +99,32 @@ class UsageMeterCard extends HTMLElement {
     this._fetching = false;
   }
 
+  /* One place that decides what the series are: `entity` is the primary,
+     `entities` adds more, and `names` overrides any label by entity id. */
+  static seriesFrom(config) {
+    const normalise = (item) => (typeof item === "string"
+      ? { entity: item }
+      : { entity: item?.entity, name: item?.name });
+    const listed = Array.isArray(config?.entities) ? config.entities.map(normalise) : [];
+    const primary = typeof config?.entity === "string" && config.entity ? config.entity : null;
+    const series = primary
+      ? [{ entity: primary }, ...listed.filter((item) => item.entity && item.entity !== primary)]
+      : listed.filter((item) => item.entity);
+    const names = config?.names && typeof config.names === "object" ? config.names : {};
+    return series.map((item) => {
+      const label = String(names[item.entity] ?? item.name ?? "").trim();
+      return { entity: item.entity, name: label || undefined };
+    });
+  }
+
   setConfig(config) {
     if (!config) {
       throw new Error("llm-subscription-limit-card: configuration is required");
     }
-    const normalise = (item) => (typeof item === "string"
-      ? { entity: item }
-      : { entity: item?.entity, name: item?.name });
-    const listed = Array.isArray(config.entities) ? config.entities.map(normalise) : [];
-    const primary = typeof config.entity === "string" && config.entity ? config.entity : null;
-    // `entity` is the primary; `entities` adds series. Without `entity`, the
-    // first entry of `entities` becomes primary, so a list-only config works.
-    const series = primary
-      ? [{ entity: primary }, ...listed.filter((item) => item.entity && item.entity !== primary)]
-      : listed.filter((item) => item.entity);
     if (config.entity && Array.isArray(config.entity)) {
       throw new Error("llm-subscription-limit-card: 'entity' must be a single entity id");
     }
+    const series = UsageMeterCard.seriesFrom(config);
     if (!series.length) {
       throw new Error("llm-subscription-limit-card: 'entity' or 'entities' is required");
     }
@@ -539,15 +522,15 @@ class UsageMeterCard extends HTMLElement {
     // No forecast series means no legend entry for it either.
     refs.legendForecast.hidden = !(info && info.projected !== null);
     refs.legendEstimated.hidden = !(window && info && this._estimatedHistory(window, info.now).length);
-    // The primary is already the "Usage" swatch; only extras get their own rows.
-    refs.seriesItems.innerHTML = (this._extras || []).map((series, index) => {
-      const position = index + 1;
-      const colour = this._seriesColour(position);
-      const state = this._hass?.states?.[series.entity];
-      const value = state ? `${state.state}${unit}` : "–";
-      const name = labels[position] || series.entity;
+    // Every series is labelled, the primary included; the value is only repeated
+    // here when the headline no longer shows a single number.
+    refs.seriesItems.innerHTML = this.config.series.map((item, index) => {
+      const colour = this._seriesColour(index);
+      const state = this._hass?.states?.[item.entity];
+      const value = multi && state ? ` <span class="value">${state.state}${unit}</span>` : "";
+      const name = labels[index] || item.entity;
       return `<span class="item series"><span class="pill series" style="--series-colour:${colour}"></span>`
-        + `<span class="series-name">${name}</span> <span class="value">${value}</span></span>`;
+        + `<span class="series-name">${name}</span>${value}</span>`;
     }).join("");
     if (refs.sub) {
       const primaryReset = window ? window.end : NaN;
@@ -595,7 +578,6 @@ class UsageMeterCard extends HTMLElement {
         <div class="foot">
           <span class="rate"></span>
           <span class="legend">
-            <span class="item"><span class="pill usage"></span>Usage</span>
             <span class="series-items"></span>
             <span class="item estimated" hidden><span class="pill estimated"></span>Estimated history</span>
             <span class="item forecast"><span class="pill forecast"></span>Forecast</span>
@@ -894,7 +876,106 @@ class UsageMeterCard extends HTMLElement {
   }
 }
 
+/* Editor: the stock form plus a free-text label for every selected series, so
+   names are editable without YAML. Labels are stored in `names` by entity id. */
+class UsageMeterCardEditor extends HTMLElement {
+  setConfig(config) {
+    this._config = config || {};
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  _render() {
+    if (!this._config) return;
+    const series = UsageMeterCard.seriesFrom(this._config);
+    const extras = series.slice(1).map((item) => item.entity);
+    const schema = [
+      { name: "entity", required: true, selector: { entity: { domain: "sensor" } } },
+      { name: "entities", selector: { entity: { domain: "sensor", multiple: true, reorder: true } } },
+      ...series.map((item) => ({
+        name: `label__${item.entity}`,
+        selector: { text: {} },
+        label: `Label for ${item.entity}`,
+      })),
+      { name: "title", selector: { text: {} } },
+      { name: "subtitle", selector: { text: {} } },
+    ];
+    const data = {
+      entity: this._config.entity || series[0]?.entity,
+      entities: extras,
+      title: this._config.title || "",
+      subtitle: this._config.subtitle || "",
+    };
+    series.forEach((item, index) => {
+      const state = this._hass?.states?.[item.entity];
+      data[`label__${item.entity}`] = this._config.names?.[item.entity]
+        || this._config.series?.[index]?.name
+        || "";
+      if (state?.attributes?.friendly_name) {
+        data[`__friendly__${item.entity}`] = state.attributes.friendly_name;
+      }
+    });
+
+    if (!this._form) {
+      this._form = document.createElement("ha-form");
+      this._form.computeLabel = (field) => {
+        if (field.name?.startsWith("label__")) {
+          const entity = field.name.slice("label__".length);
+          const friendly = this._hass?.states?.[entity]?.attributes?.friendly_name;
+          return friendly ? `Label for ${friendly}` : "Label";
+        }
+        return ({
+          entity: "Primary usage sensor",
+          entities: "Also show",
+          title: "Title",
+          subtitle: "Subtitle",
+        })[field.name];
+      };
+      this._form.addEventListener("value-changed", (event) => this._changed(event));
+      this.appendChild(this._form);
+    }
+    this._form.hass = this._hass;
+    this._form.schema = schema;
+    this._form.data = data;
+  }
+
+  _changed(event) {
+    const value = { ...event.detail.value };
+    const names = {};
+    for (const key of Object.keys(value)) {
+      if (!key.startsWith("label__")) continue;
+      const entity = key.slice("label__".length);
+      const label = String(value[key] || "").trim();
+      if (label) names[entity] = label;
+      delete value[key];
+    }
+    for (const key of Object.keys(value)) {
+      if (key.startsWith("__friendly__")) delete value[key];
+    }
+    const entities = (Array.isArray(value.entities) ? value.entities : [])
+      .filter((entity) => entity && entity !== value.entity);
+    this._config = {
+      type: this._config.type || "custom:llm-subscription-limit-card",
+      entity: value.entity,
+      entities,
+      names,
+      title: value.title || "",
+      subtitle: value.subtitle || "",
+    };
+    this.dispatchEvent(new CustomEvent("config-changed", {
+      detail: { config: this._config },
+      bubbles: true,
+      composed: true,
+    }));
+  }
+}
+
 customElements.define("llm-subscription-limit-card", UsageMeterCard);
+customElements.define("llm-subscription-limit-card-editor", UsageMeterCardEditor);
 
 /* Counts down to the integration's next poll.
 

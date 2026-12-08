@@ -64,16 +64,24 @@ entities:
 ```
 
 In multi mode the big number is replaced by a compact value row, so no single
-account claims the headline. Legend labels drop the words all series share —
-`OpenCode Go Monthly usage` and `OpenCode Backup Monthly usage` become
-`OpenCode Go` and `OpenCode Backup`. Give any series an explicit label instead:
+account claims the headline.
+
+The legend names every series, the primary included. Labels come from, in order:
+a custom name, the entity's friendly name, the entity ID. Custom names can be
+typed in the editor — one **Label** field appears for each selected sensor — and
+they are stored by entity id:
 
 ```yaml
+entity: sensor.opencode_go_monthly_usage_2
 entities:
-  - entity: sensor.opencode_go_monthly_usage_2
-    name: Main account
   - sensor.opencode_backup_monthly_usage
+names:
+  sensor.opencode_go_monthly_usage_2: Main account
+  sensor.opencode_backup_monthly_usage: Backup
 ```
+
+`- entity: …` / `name: …` entries inside `entities` still work and are used when
+`names` has no entry for that entity.
 
 The axis follows the primary account's window (rule "primary window"). If another
 account resets more than six hours apart, the subtitle says `⚠ windows differ`

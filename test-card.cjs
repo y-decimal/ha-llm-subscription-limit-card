@@ -6,17 +6,14 @@ const context = {
   HTMLElement: class {},
   customElements: { define: (name, value) => registry.set(name, value) },
   window: {},
+  CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
   console,
 };
 vm.runInNewContext(fs.readFileSync("ha-llm-subscription-limit-card.js", "utf8"), context);
 const Card = registry.get("llm-subscription-limit-card");
 assert.ok(Card);
 assert.equal(registry.has("usage-meter-card"), false);
-const form = Card.getConfigForm();
-assert.equal(
-  JSON.stringify(Array.from(form.schema, (field) => field.name)),
-  '["entity","entities","title","subtitle"]'
-);
+assert.ok(Card.getConfigElement, "the card supplies a custom editor");
 const hass = { states: { "sensor.go": { attributes: { resets_at: "2026-12-01T00:00:00Z" } } } };
 assert.equal(Card.getStubConfig(hass, ["sensor.go"], []).entity, "sensor.go");
 assert.equal(context.window.customCards[0].type, "llm-subscription-limit-card");
@@ -156,5 +153,32 @@ assert.equal(JSON.stringify(mixed.config.entities), '["sensor.a","sensor.b","sen
 assert.equal(mixed.config.series[2].name, "Third");
 mixed.setConfig({ entity: "sensor.a", entities: ["sensor.a", "sensor.b"] });
 assert.equal(mixed.config.entities.length, 2, "primary is not duplicated when listed again");
+
+// names{} wins over series names and friendly names, and only for its entity.
+const named = Card.seriesFrom({
+  entity: "sensor.a",
+  entities: ["sensor.b", { entity: "sensor.c", name: "From list" }],
+  names: { "sensor.a": "Main account", "sensor.b": "  " },
+});
+assert.equal(named[0].name, "Main account");
+assert.equal(named[1].name, undefined, "a blank label falls back to the friendly name");
+assert.equal(named[2].name, "From list");
+assert.equal(named.length, 3);
+
+// The editor element is registered and maps label fields back into names.
+const Editor = registry.get("llm-subscription-limit-card-editor");
+assert.ok(Editor, "editor element must be registered");
+const editor = Object.create(Editor.prototype);
+editor._config = { entity: "sensor.a", entities: ["sensor.b"], names: {} };
+const changed = [];
+editor.dispatchEvent = (event) => changed.push(event.detail.config);
+editor._changed({ detail: { value: {
+  entity: "sensor.a", entities: ["sensor.b"], title: "T", subtitle: "S",
+  "label__sensor.a": "Main", "label__sensor.b": "Backup", "__friendly__sensor.a": "x",
+} } });
+assert.equal(changed[0].names["sensor.a"], "Main");
+assert.equal(changed[0].names["sensor.b"], "Backup");
+assert.equal(JSON.stringify(changed[0].entities), '["sensor.b"]');
+assert.equal("label__sensor.a" in changed[0], false, "label keys are not left in the config");
 
 console.log("Card registration and visual form smoke tests passed");
