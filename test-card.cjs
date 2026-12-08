@@ -196,6 +196,13 @@ const wild = scaled._svg(
   { start: mstart, end: mend },
 );
 assert.match(wild, />150%</, "axis tops out at 150 %");
+assert.match(wild, /--usage-overlimit/, "the over-limit wedge is still drawn");
+// The forecast stops where it leaves the capped axis instead of flattening to the corner.
+const forecastLine = wild.split('stroke="var(--line-amber)" stroke-width="2"')[0].split('<line ').pop();
+const coords = forecastLine.match(/x1="([\d.]+)" y1="[\d.]+" x2="([\d.]+)" y2="([\d.]+)"/);
+assert.ok(coords, "forecast line present");
+assert.ok(Number(coords[2]) < 684, "clipped before the window end (xEnd = 684)");
+assert.equal(Number(coords[3]), 12, "ends on the plot's top edge");
 assert.doesNotMatch(wild, />500%</);
 assert.doesNotMatch(wild, />450%</);
 const calm = scaled._svg(

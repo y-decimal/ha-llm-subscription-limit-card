@@ -49,11 +49,6 @@ const CSS = `
   .head { font-size: 20px; font-weight: 600; color: var(--primary-text-color); line-height: 1.2; }
   .head .num { font-weight: 600; }
   .sub { margin-top: 2px; font-size: 13px; color: var(--secondary-text-color); }
-  .values { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 4px; font-size: 14px; }
-  .values[hidden] { display: none; }
-  .values .value { display: inline-flex; align-items: center; gap: 6px; color: var(--secondary-text-color); }
-  .values .value b { color: var(--primary-text-color); font-weight: 600; }
-  .values .swatch { width: 10px; height: 3px; border-radius: 2px; background: var(--series-colour); }
   .status { margin-top: 10px; font-size: 14px; font-weight: 500; }
   .status[hidden] { display: none; }
   .status.warn { color: var(--warning-color, #e0a800); }
@@ -503,15 +498,7 @@ class UsageMeterCard extends HTMLElement {
     // In multi mode a single big number would claim to speak for every account.
     refs.num.textContent = multi ? "" : `${percent}${unit}`;
     refs.suffix.hidden = multi;
-    refs.values.hidden = !multi;
-    if (multi) {
-      refs.values.innerHTML = this.config.series.map((item, index) => {
-        const state = this._hass?.states?.[item.entity];
-        const value = state ? `${state.state}${unit}` : "–";
-        return `<span class="value" style="--series-colour:${this._seriesColour(index)}">`
-          + `<span class="swatch"></span>${labels[index]} <b>${value}</b></span>`;
-      }).join("");
-    }
+
     refs.status.textContent = status;
     refs.status.className = status ? `status ${statusClass}` : "status";
     refs.status.hidden = !status;
@@ -572,7 +559,6 @@ class UsageMeterCard extends HTMLElement {
       <style>${CSS}</style>
       <ha-card>
         <div class="head"><span class="title"></span> <span class="num"></span><span class="suffix"> used</span></div>
-        <div class="values" hidden></div>
         <div class="sub"></div>
         <div class="status" hidden></div>
         <div class="chart"></div>
@@ -591,7 +577,6 @@ class UsageMeterCard extends HTMLElement {
       title: pick(".head .title"),
       num: pick(".head .num"),
       suffix: pick(".head .suffix"),
-      values: pick(".values"),
       sub: pick(".sub"),
       status: pick(".status"),
       chart: pick(".chart"),
@@ -800,10 +785,20 @@ class UsageMeterCard extends HTMLElement {
            stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`
       : "";
 
-    // forecast from now to the reset
+    // Forecast from now to the reset, clipped where it leaves the capped axis:
+    // drawing it to the top-right corner would misstate the slope.
     let forecast = "";
     let hatch = "";
     let pace = "";
+    const capped = info.projected !== null && projected > yMax;
+    let xPlotEnd = xEnd;
+    let yPlotEnd = info.projected !== null ? y(projected) : y(info.percent);
+    if (capped) {
+      const rise = projected - info.percent;
+      const fraction = rise > 0 ? (yMax - info.percent) / rise : 1;
+      xPlotEnd = xNow + Math.max(0, Math.min(1, fraction)) * (xEnd - xNow);
+      yPlotEnd = y(yMax);
+    }
     if (info.projected !== null) {
       // The forecast sits on the window's average-pace line, which starts at
       // 0 % when the window opened. Without that segment the line appears to
@@ -812,11 +807,13 @@ class UsageMeterCard extends HTMLElement {
       pace = `<line x1="${x(window.start)}" y1="${y(0)}" x2="${xNow}" y2="${y(info.percent)}"
         stroke="var(--line-amber)" stroke-width="1.5"
         stroke-dasharray="3 4" opacity="0.75"/>`;
-      forecast = `<line x1="${xNow}" y1="${y(info.percent)}" x2="${xEnd}" y2="${y(projected)}"
+      forecast = `<line x1="${xNow}" y1="${y(info.percent)}" x2="${xPlotEnd.toFixed(1)}" y2="${yPlotEnd.toFixed(1)}"
         stroke="var(--line-amber)" stroke-width="2" stroke-linecap="round"/>`;
       // A faint wash under the stripes: on its own the hatch read lighter than
       // the solid green and orange areas around it.
-      const hatchPoints = `${xNow},${y(info.percent)} ${xEnd},${y(projected)} ${xEnd},${y(0)} ${xNow},${y(0)}`;
+      const hatchPoints = `${xNow.toFixed(1)},${y(info.percent).toFixed(1)} `
+        + `${xPlotEnd.toFixed(1)},${yPlotEnd.toFixed(1)} `
+        + `${xPlotEnd.toFixed(1)},${y(0).toFixed(1)} ${xNow.toFixed(1)},${y(0).toFixed(1)}`;
       hatch = `<polygon points="${hatchPoints}" fill="var(--line-amber)" fill-opacity="0.05"/>
         <polygon points="${hatchPoints}" fill="url(#usage-hatch)" opacity="0.55"/>`;
     }
@@ -824,13 +821,23 @@ class UsageMeterCard extends HTMLElement {
     // The part of the forecast that sits above the allowance: the usage that
     // would happen after the limit is hit, shaded darker between the curve and
     // the 100 % line.
+    // Where the drawn line crosses 100 %, taken from the line itself so the
+    // guide stays consistent when the axis caps the projection.
+    let xCross = null;
+    if (info.projected !== null && projected > 100) {
+      const rise = projected - info.percent;
+      const fraction = rise > 0 ? (100 - info.percent) / rise : 1;
+      xCross = Math.min(
+        xNow + Math.max(0, Math.min(1, fraction)) * (xEnd - xNow),
+        xPlotEnd,
+      );
+    }
+
     let overLimit = "";
-    if (info.projected !== null && projected > 100 && info.eta) {
-      const xEta = Math.min(x(info.eta), xEnd);
-      if (xEta < xEnd) {
-        overLimit = `<polygon points="${xEta},${y(100)} ${xEnd},${y(projected)} ${xEnd},${y(100)}"
-          fill="var(--usage-overlimit, #c46a00)" fill-opacity="0.26"/>`;
-      }
+    if (xCross !== null && xCross < xPlotEnd) {
+      overLimit = `<polygon points="${xCross.toFixed(1)},${y(100).toFixed(1)} `
+        + `${xPlotEnd.toFixed(1)},${yPlotEnd.toFixed(1)} ${xPlotEnd.toFixed(1)},${y(100).toFixed(1)}"
+        fill="var(--usage-overlimit, #c46a00)" fill-opacity="0.26"/>`;
     }
 
     // A vertical guide separates elapsed usage from the forecast.
@@ -840,16 +847,16 @@ class UsageMeterCard extends HTMLElement {
     const dots = [`<circle cx="${xNow}" cy="${y(info.percent)}" r="4"
       fill="var(--line-usage)" stroke="var(--card-background-color)" stroke-width="2"/>`];
     if (info.projected !== null) {
-      if (projected > 100 && info.eta) {
-        const xEta = Math.min(x(info.eta), xEnd);
-        dots.push(`<line x1="${xEta}" y1="${pad.t}" x2="${xEta}" y2="${pad.t + innerH}"
+      if (xCross !== null) {
+        dots.push(`<line x1="${xCross.toFixed(1)}" y1="${pad.t}" x2="${xCross.toFixed(1)}" y2="${pad.t + innerH}"
           stroke="var(--line-amber)" stroke-width="1" stroke-dasharray="4 4" opacity="0.55"/>`);
-        dots.push(`<circle cx="${xEta}" cy="${y(100)}" r="4" fill="var(--line-amber)"
+        dots.push(`<circle cx="${xCross.toFixed(1)}" cy="${y(100)}" r="4" fill="var(--line-amber)"
           stroke="var(--card-background-color)" stroke-width="2"/>`);
       }
-      dots.push(`<circle cx="${xEnd}" cy="${y(projected)}" r="4" fill="var(--line-amber)"
+      dots.push(`<circle cx="${xPlotEnd.toFixed(1)}" cy="${yPlotEnd.toFixed(1)}" r="4" fill="var(--line-amber)"
         stroke="var(--card-background-color)" stroke-width="2"/>`);
-      dots.push(`<text x="${xEnd - 6}" y="${Math.max(pad.t + 10, y(projected) - 10)}" text-anchor="end" font-size="12"
+      dots.push(`<text x="${(xPlotEnd - 6).toFixed(1)}" y="${Math.max(pad.t + 10, yPlotEnd - 10).toFixed(1)}"
+        text-anchor="end" font-size="12"
         font-weight="600" fill="var(--line-amber)">${Math.round(projected)}%</text>`);
     }
 
