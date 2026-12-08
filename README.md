@@ -55,9 +55,14 @@ entities:
 Every source is shown exactly as the single-source card shows it: measured line,
 own estimated history, own average-pace line, own forecast, own limit-crossing
 marker, own projected percentage, and its own "on pace…" line and averaging
-figure. Nothing is privileged. The first sensor only decides the **time axis** —
-if the accounts' windows differ, the subtitle says `⚠ windows differ` and each
-line ends where its own window does.
+figure. Nothing is privileged. In multi mode the per-source status lines carry the name,
+the current value and the pace, so the legend is omitted; a projection is drawn
+dashed and history solid, so the two can never be confused.
+
+The **time axis spans every source**: it starts at the earliest window start and
+ends at the latest reset, so a source that began earlier is never clipped. Each
+series is still paced against its own window, and if the windows differ the
+subtitle says `⚠ windows differ`.
 
 The one thing multi-source mode drops is the shading — the green area fill, the
 hatched forecast band and the over-limit wedge — because overlapping fills read

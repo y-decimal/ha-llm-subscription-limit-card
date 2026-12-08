@@ -189,15 +189,17 @@ class UsageMeterCard extends HTMLElement {
     return this._state()?.attributes || {};
   }
 
+  /* The axis always covers every source: earliest start, latest reset. */
   _window() {
-    const a = this._attrs();
-    const end = Date.parse(a.resets_at);
-    let start = a.window_started_at ? Date.parse(a.window_started_at) : NaN;
-    if (!isFinite(start) && a.window_seconds) {
-      start = end - a.window_seconds * 1000;
-    }
-    if (!isFinite(start) || !isFinite(end) || end <= start) return null;
-    return { start, end };
+    const series = this.config?.series?.length
+      ? this.config.series
+      : [{ entity: this.config?.entity }];
+    const windows = series.map((item) => this._windowFor(item.entity)).filter(Boolean);
+    if (!windows.length) return null;
+    return {
+      start: Math.min(...windows.map((w) => w.start)),
+      end: Math.max(...windows.map((w) => w.end)),
+    };
   }
 
   /* Labels: an explicit `name` wins. Otherwise use the friendly name with the
@@ -239,7 +241,10 @@ class UsageMeterCard extends HTMLElement {
   }
 
   _projection() {
-    return this._projectionFor(this.config.entity, this._window());
+    return this._projectionFor(
+      this.config.entity,
+      this._windowFor(this.config.entity) || this._window(),
+    );
   }
 
   /* Same assessment for any series: pace, projection, limit crossing. */
@@ -489,13 +494,14 @@ class UsageMeterCard extends HTMLElement {
       return;
     }
 
-    const info = this._projection();
     const window = this._window();
+    const ownWindow = this._windowFor(this.config.entity) || window;
+    const info = this._projectionFor(this.config.entity, ownWindow);
     const percent = Number(st.state);
     const title = this.config.title || st.attributes.friendly_name || this.config.entity;
     const subtitleParts = [];
     if (this.config.subtitle) subtitleParts.push(this.config.subtitle);
-    if (window) subtitleParts.push(this._resetText(window, Date.now()));
+    if (ownWindow) subtitleParts.push(this._resetText(ownWindow, Date.now()));
 
     const unit = st.attributes.unit_of_measurement || "%";
     const ratePerDay = info && isFinite(info.rate) ? info.rate * 24 : null;
@@ -513,15 +519,18 @@ class UsageMeterCard extends HTMLElement {
         const own = this._projectionFor(item.entity, this._windowFor(item.entity) || window);
         const phrase = own ? this._statusFor(own, window) : null;
         if (!phrase) return "";
+        const value = Number.isFinite(Number(this._hass?.states?.[item.entity]?.state))
+          ? ` <b>${this._hass.states[item.entity].state}${unit}</b>`
+          : "";
         return `<div class="status-row ${phrase.warn ? "warn" : "ok"}">`
           + `<span class="pill series" style="--series-colour:${this._seriesColour(index)}"></span>`
-          + `<span>${labels[index]}</span> ${phrase.text}</div>`;
+          + `<span>${labels[index]}</span>${value} ${phrase.text}</div>`;
       }).join("");
       refs.status.innerHTML = rows;
       refs.status.className = "status multi";
       refs.status.hidden = !rows;
     } else {
-      const single = info ? this._statusFor(info, window) : null;
+      const single = info ? this._statusFor(info, ownWindow) : null;
       refs.status.textContent = single ? single.text : "";
       refs.status.className = single ? `status ${single.warn ? "warn" : "ok"}` : "status";
       refs.status.hidden = !single;
@@ -545,8 +554,9 @@ class UsageMeterCard extends HTMLElement {
     // No forecast series means no legend entry for it either.
     refs.legendForecast.hidden = !(info && info.projected !== null);
     refs.legendEstimated.hidden = !(window && info && this._estimatedHistory(window, info.now).length);
-    // Every series is labelled, the primary included; the value is only repeated
-    // here when the headline no longer shows a single number.
+    // In multi mode the status rows already carry the name, value and pace, so
+    // the legend below would only repeat them.
+    if (refs.legendRow) refs.legendRow.hidden = multi;
     refs.seriesItems.innerHTML = this.config.series.map((item, index) => {
       const colour = this._seriesColour(index);
       const state = this._hass?.states?.[item.entity];
@@ -599,7 +609,7 @@ class UsageMeterCard extends HTMLElement {
         <div class="chart"></div>
         <div class="foot">
           <span class="rate"></span>
-          <span class="legend">
+          <span class="legend" ${""}>
             <span class="series-items"></span>
             <span class="item estimated" hidden><span class="pill estimated"></span>Estimated history</span>
             <span class="item forecast"><span class="pill forecast"></span>Forecast</span>
@@ -619,6 +629,7 @@ class UsageMeterCard extends HTMLElement {
       legendForecast: pick(".legend .item.forecast"),
       legendEstimated: pick(".legend .item.estimated"),
       seriesItems: pick(".legend .series-items"),
+      legendRow: pick(".legend"),
     };
     return this._refs;
   }
@@ -721,7 +732,12 @@ class UsageMeterCard extends HTMLElement {
     const right = width - pad.r;
     const marks = [];
     const all = [
-      { entity: this.config.entity, points: this._points, source: this._pointsSource, window },
+      {
+        entity: this.config.entity,
+        points: this._points,
+        source: this._pointsSource,
+        window: this._windowFor(this.config.entity) || window,
+      },
       ...(this._extras || []),
     ];
     all.forEach((series, index) => {
@@ -765,9 +781,10 @@ class UsageMeterCard extends HTMLElement {
           x2 = Math.min(x(info.now + Math.max(0, Math.min(1, cut)) * (series.window.end - info.now)), right);
           y2 = y(yMax);
         }
+        // Dashed, so a projection never reads as measured history.
         marks.push(`<line x1="${xNow.toFixed(1)}" y1="${y(percent).toFixed(1)}"`
           + ` x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${colour}"`
-          + ` stroke-width="2" stroke-linecap="round"/>`);
+          + ` stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round"/>`);
 
         // Crossing marker where this series reaches the allowance.
         if (projected > 100) {

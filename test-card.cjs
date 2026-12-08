@@ -127,8 +127,8 @@ assert.match(ms, /stroke="var\(--line-usage\)"/, "primary is drawn in the same s
 assert.doesNotMatch(ms, /usage-hatch/, "multi mode has no hatch or shaded areas");
 assert.doesNotMatch(ms, /--usage-overlimit/, "multi mode has no over-limit wedge");
 assert.ok(
-  /stroke="#1e88e5" stroke-width="2" stroke-linecap="round"/.test(ms),
-  "every series draws its own solid forecast"
+  /stroke="#1e88e5" stroke-width="2" stroke-dasharray="6 4"/.test(ms),
+  "forecast is dashed so it cannot be mistaken for history"
 );
 assert.ok(
   /stroke="#1e88e5" stroke-width="1.5" stroke-dasharray="3 4"/.test(ms),
@@ -223,5 +223,19 @@ const calm = scaled._svg(
 );
 assert.match(calm, />100%</);
 assert.doesNotMatch(calm, />150%</, "a calm window keeps its own scale");
+
+// The axis spans every source: earliest start, latest reset.
+const axis = Object.create(Card.prototype);
+axis.shadowRoot = { innerHTML: "", querySelector: stub };
+axis.setConfig({ entities: ["sensor.a", "sensor.b"] });
+const mon = Date.UTC(2026, 11, 1), tue = Date.UTC(2026, 11, 2);
+axis._hass = { states: {
+  "sensor.a": { state: "10", attributes: { window_started_at: new Date(tue).toISOString(), resets_at: new Date(tue + 6 * day).toISOString() } },
+  "sensor.b": { state: "20", attributes: { window_started_at: new Date(mon).toISOString(), resets_at: new Date(mon + 8 * day).toISOString() } },
+} };
+const spanned = axis._window();
+assert.equal(spanned.start, mon, "axis starts at the earliest window");
+assert.equal(spanned.end, mon + 8 * day, "axis ends at the latest reset");
+assert.equal(axis._windowFor("sensor.a").start, tue, "each source keeps its own window");
 
 console.log("Card registration and visual form smoke tests passed");
