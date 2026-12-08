@@ -52,12 +52,16 @@ const CSS = `
   .status { margin-top: 10px; font-size: 14px; font-weight: 500; }
   .status[hidden] { display: none; }
   .status.warn { color: var(--warning-color, #e0a800); }
+  .status.multi { display: flex; flex-direction: column; gap: 2px; }
+  .status-row { display: flex; align-items: center; gap: 6px; }
+  .status-row.warn { color: var(--warning-color, #e0a800); }
+  .rate-row b { color: var(--primary-text-color); font-weight: 600; }
   .status.ok { color: var(--secondary-text-color); }
   /* Fixed height on purpose: the SVG is replaced in place, and a collapsing
      box would shorten the page and pull the dashboard scroll to the top. */
   .chart { height: 230px; margin-top: 6px; }
   .chart svg { display: block; width: 100%; height: 230px; }
-  .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 16px;
+  .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
           margin-top: 6px; font-size: 13px; color: var(--secondary-text-color); }
   .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
   .series-items { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
@@ -235,13 +239,18 @@ class UsageMeterCard extends HTMLElement {
   }
 
   _projection() {
-    const st = this._state();
-    const w = this._window();
+    return this._projectionFor(this.config.entity, this._window());
+  }
+
+  /* Same assessment for any series: pace, projection, limit crossing. */
+  _projectionFor(entity, window) {
+    const st = this._hass?.states?.[entity];
+    const w = window;
     if (!st || !w) return null;
     const percent = Number(st.state);
     if (!isFinite(percent)) return null;
 
-    const a = this._attrs();
+    const a = st.attributes || {};
     const now = Date.now();
     const elapsed = now - w.start;
     const total = w.end - w.start;
@@ -397,6 +406,20 @@ class UsageMeterCard extends HTMLElement {
 
   /* ---------- rendering ---------- */
 
+  /* The status sentence, shared by the single and multi renderers. */
+  _statusFor(info, window) {
+    if (info.early) return { text: "Window just started — no forecast yet", warn: false };
+    if (info.reached) {
+      const phrase = this._resetPhrase(window, Date.now());
+      return { text: `Limit reached — ${phrase.verb.toLowerCase()} ${phrase.detail}`, warn: true };
+    }
+    if (info.projected === null) return null;
+    if (info.projected > 100 && info.eta) {
+      return { text: `On pace to hit the limit ${this._fmtDate(info.eta)}`, warn: true };
+    }
+    return { text: `On pace to finish at ${Math.round(info.projected)} %`, warn: false };
+  }
+
   _fmtDate(ts) {
     const d = new Date(ts);
     return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
@@ -474,25 +497,8 @@ class UsageMeterCard extends HTMLElement {
     if (this.config.subtitle) subtitleParts.push(this.config.subtitle);
     if (window) subtitleParts.push(this._resetText(window, Date.now()));
 
-    let status = "";
-    let statusClass = "ok";
-    if (info && info.early) {
-      status = "Window just started — no forecast yet";
-    } else if (info && info.reached) {
-      const phrase = this._resetPhrase(window, Date.now());
-      status = `Limit reached — ${phrase.verb.toLowerCase()} ${phrase.detail}`;
-      statusClass = "warn";
-    } else if (info && info.projected !== null) {
-      if (info.projected > 100 && info.eta) {
-        status = `On pace to hit the limit ${this._fmtDate(info.eta)}`;
-        statusClass = "warn";
-      } else {
-        status = `On pace to finish at ${Math.round(info.projected)} %`;
-      }
-    }
-
-    const ratePerDay = info && isFinite(info.rate) ? info.rate * 24 : null;
     const unit = st.attributes.unit_of_measurement || "%";
+    const ratePerDay = info && isFinite(info.rate) ? info.rate * 24 : null;
 
     const refs = this._ensureDom();
     const labels = this._labels();
@@ -502,14 +508,40 @@ class UsageMeterCard extends HTMLElement {
     refs.num.textContent = multi ? "" : `${percent}${unit}`;
     refs.suffix.hidden = multi;
 
-    refs.status.textContent = multi ? "" : status;
-    refs.status.className = status ? `status ${statusClass}` : "status";
-    refs.status.hidden = multi || !status;
-    refs.rate.textContent = multi ? "" :
-      ratePerDay !== null && isFinite(ratePerDay) && !(info && (info.early || info.reached || info.short))
-        ? `Averaging ${Math.round(ratePerDay * 10) / 10} % a day`
-        : "";
-    refs.rate.hidden = !refs.rate.textContent;
+    if (multi) {
+      const rows = this.config.series.map((item, index) => {
+        const own = this._projectionFor(item.entity, this._windowFor(item.entity) || window);
+        const phrase = own ? this._statusFor(own, window) : null;
+        if (!phrase) return "";
+        return `<div class="status-row ${phrase.warn ? "warn" : "ok"}">`
+          + `<span class="pill series" style="--series-colour:${this._seriesColour(index)}"></span>`
+          + `<span>${labels[index]}</span> ${phrase.text}</div>`;
+      }).join("");
+      refs.status.innerHTML = rows;
+      refs.status.className = "status multi";
+      refs.status.hidden = !rows;
+    } else {
+      const single = info ? this._statusFor(info, window) : null;
+      refs.status.textContent = single ? single.text : "";
+      refs.status.className = single ? `status ${single.warn ? "warn" : "ok"}` : "status";
+      refs.status.hidden = !single;
+    }
+    if (multi) {
+      refs.rate.innerHTML = this.config.series.map((item, index) => {
+        const own = this._projectionFor(item.entity, this._windowFor(item.entity) || window);
+        const perDay = own && isFinite(own.rate) ? own.rate * 24 : null;
+        if (perDay === null || !isFinite(perDay) || (own && own.early)) return "";
+        return `<span class="rate-row"><b>${labels[index]}</b> averaging `
+          + `${Math.round(perDay * 10) / 10} % a day</span>`;
+      }).join("<span class=\"sep\"> · </span>");
+      refs.rate.hidden = !refs.rate.textContent;
+    } else {
+      refs.rate.textContent =
+        ratePerDay !== null && isFinite(ratePerDay) && !(info && (info.early || info.reached || info.short))
+          ? `Averaging ${Math.round(ratePerDay * 10) / 10} % a day`
+          : "";
+      refs.rate.hidden = !refs.rate.textContent;
+    }
     // No forecast series means no legend entry for it either.
     refs.legendForecast.hidden = !(info && info.projected !== null);
     refs.legendEstimated.hidden = !(window && info && this._estimatedHistory(window, info.now).length);
@@ -717,24 +749,49 @@ class UsageMeterCard extends HTMLElement {
           + ` stroke-width="2" stroke-dasharray="2 4" opacity="0.75" stroke-linecap="round"/>`);
       }
 
-      if (Number.isFinite(percent) && percent < 100 && !this._isShort(series.window)) {
-        const fraction = (info.now - series.window.start) / span;
-        if (fraction >= EARLY_FRACTION) {
-          const projected = percent / fraction;
-          let x2 = Math.min(x(series.window.end), right);
-          let y2 = y(projected);
-          if (projected > yMax) {
-            const rise = projected - percent;
-            const cut = rise > 0 ? (yMax - percent) / rise : 1;
-            x2 = Math.min(x(info.now + Math.max(0, Math.min(1, cut)) * (series.window.end - info.now)), right);
-            y2 = y(yMax);
-          }
-          marks.push(`<line x1="${xNow.toFixed(1)}" y1="${y(percent).toFixed(1)}"`
-            + ` x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${colour}"`
-            + ` stroke-width="2" stroke-dasharray="5 4" opacity="0.9" stroke-linecap="round"/>`);
-          marks.push(`<circle cx="${x2.toFixed(1)}" cy="${y2.toFixed(1)}" r="3" fill="${colour}"`
-            + ` stroke="var(--card-background-color)" stroke-width="1.5"/>`);
+      const own = this._projectionFor(series.entity, series.window);
+      if (own && own.projected !== null) {
+        const projected = own.projected;
+        // Average-pace line back to the window start, as the single card draws it.
+        marks.push(`<line x1="${x(series.window.start).toFixed(1)}" y1="${y(0).toFixed(1)}"`
+          + ` x2="${xNow.toFixed(1)}" y2="${y(percent).toFixed(1)}" stroke="${colour}"`
+          + ` stroke-width="1.5" stroke-dasharray="3 4" opacity="0.55"/>`);
+
+        let x2 = Math.min(x(series.window.end), right);
+        let y2 = y(projected);
+        if (projected > yMax) {
+          const rise = projected - percent;
+          const cut = rise > 0 ? (yMax - percent) / rise : 1;
+          x2 = Math.min(x(info.now + Math.max(0, Math.min(1, cut)) * (series.window.end - info.now)), right);
+          y2 = y(yMax);
         }
+        marks.push(`<line x1="${xNow.toFixed(1)}" y1="${y(percent).toFixed(1)}"`
+          + ` x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${colour}"`
+          + ` stroke-width="2" stroke-linecap="round"/>`);
+
+        // Crossing marker where this series reaches the allowance.
+        if (projected > 100) {
+          const rise = projected - percent;
+          const fraction = rise > 0 ? (100 - percent) / rise : 1;
+          const xCross = Math.min(
+            xNow + Math.max(0, Math.min(1, fraction)) * (x(series.window.end) - xNow),
+            x2,
+          );
+          marks.push(`<line x1="${xCross.toFixed(1)}" y1="${pad.t}" x2="${xCross.toFixed(1)}"`
+            + ` y2="${pad.t + innerH}" stroke="${colour}" stroke-width="1"`
+            + ` stroke-dasharray="4 4" opacity="0.45"/>`);
+          marks.push(`<circle cx="${xCross.toFixed(1)}" cy="${y(100).toFixed(1)}" r="3.5" fill="${colour}"`
+            + ` stroke="var(--card-background-color)" stroke-width="2"/>`);
+        }
+
+        marks.push(`<circle cx="${x2.toFixed(1)}" cy="${y2.toFixed(1)}" r="4" fill="${colour}"`
+          + ` stroke="var(--card-background-color)" stroke-width="2"/>`);
+        marks.push(`<text x="${(x2 - 6).toFixed(1)}" y="${Math.max(pad.t + 10, y2 - 10).toFixed(1)}"`
+          + ` text-anchor="end" font-size="12" font-weight="600" fill="${colour}">`
+          + `${Math.round(projected)}%</text>`);
+      } else if (Number.isFinite(percent) && percent >= 100) {
+        marks.push(`<text x="${(xNow + 8).toFixed(1)}" y="${(pad.t + 12).toFixed(1)}"`
+          + ` font-size="12" font-weight="600" fill="${colour}">limit reached</text>`);
       }
 
       if (Number.isFinite(percent)) {

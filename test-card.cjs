@@ -126,8 +126,14 @@ assert.match(ms, /fill="none" stroke="#1e88e5"/, "extra series is drawn as a lin
 assert.match(ms, /stroke="var\(--line-usage\)"/, "primary is drawn in the same style");
 assert.doesNotMatch(ms, /usage-hatch/, "multi mode has no hatch or shaded areas");
 assert.doesNotMatch(ms, /--usage-overlimit/, "multi mode has no over-limit wedge");
-const dashed = ms.match(/stroke="#1e88e5" stroke-width="2" stroke-dasharray="5 4"/);
-assert.ok(dashed, "every series forecasts in its own colour");
+assert.ok(
+  /stroke="#1e88e5" stroke-width="2" stroke-linecap="round"/.test(ms),
+  "every series draws its own solid forecast"
+);
+assert.ok(
+  /stroke="#1e88e5" stroke-width="1.5" stroke-dasharray="3 4"/.test(ms),
+  "every series draws its own average-pace line"
+);
 const seriesSvg = multi._extraSeriesSvg((t) => t, (v) => v, { start: mstart, end: mend });
 assert.match(seriesSvg, /#1e88e5/);
 multi._extras = [];

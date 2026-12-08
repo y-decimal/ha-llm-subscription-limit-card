@@ -52,15 +52,16 @@ entities:
   - sensor.opencode_backup_monthly_usage
 ```
 
-Every source is drawn the same way: its measured line, its own estimated history,
-its own dashed forecast and its own colour. Nothing is privileged. The first
-sensor only decides the **time axis** — if the accounts' windows differ, the
-subtitle says `⚠ windows differ` and each line simply ends where its own window
-does.
+Every source is shown exactly as the single-source card shows it: measured line,
+own estimated history, own average-pace line, own forecast, own limit-crossing
+marker, own projected percentage, and its own "on pace…" line and averaging
+figure. Nothing is privileged. The first sensor only decides the **time axis** —
+if the accounts' windows differ, the subtitle says `⚠ windows differ` and each
+line ends where its own window does.
 
-With several sources the area fills, the hatched forecast band and the
-over-limit wedge are dropped: they only read correctly for one curve. The
-single-source card keeps them.
+The one thing multi-source mode drops is the shading — the green area fill, the
+hatched forecast band and the over-limit wedge — because overlapping fills read
+as noise. The single-source card keeps all three.
 
 `entities` alone also works — the first entry then becomes primary — which is
 how the dashboard was configured before the editor gained the field.
