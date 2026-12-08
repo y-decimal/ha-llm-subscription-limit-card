@@ -64,6 +64,7 @@ const CSS = `
   .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
           margin-top: 6px; font-size: 13px; color: var(--secondary-text-color); }
   .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+  .legend[hidden] { display: none; }
   .series-items { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
   .legend span.item { display: inline-flex; align-items: center; gap: 6px; }
   .legend span.item[hidden] { display: none; }
@@ -516,8 +517,9 @@ class UsageMeterCard extends HTMLElement {
 
     if (multi) {
       const rows = this.config.series.map((item, index) => {
-        const own = this._projectionFor(item.entity, this._windowFor(item.entity) || window);
-        const phrase = own ? this._statusFor(own, window) : null;
+        const ownWin = this._windowFor(item.entity) || window;
+        const own = this._projectionFor(item.entity, ownWin);
+        const phrase = own ? this._statusFor(own, ownWin) : null;
         if (!phrase) return "";
         const value = Number.isFinite(Number(this._hass?.states?.[item.entity]?.state))
           ? ` <b>${this._hass.states[item.entity].state}${unit}</b>`

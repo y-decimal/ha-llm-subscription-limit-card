@@ -238,4 +238,22 @@ assert.equal(spanned.start, mon, "axis starts at the earliest window");
 assert.equal(spanned.end, mon + 8 * day, "axis ends at the latest reset");
 assert.equal(axis._windowFor("sensor.a").start, tue, "each source keeps its own window");
 
+// A source that already hit its limit names its own renewal, not the shared end.
+const rows = Object.create(Card.prototype);
+rows.shadowRoot = { innerHTML: "", querySelector: stub };
+rows.setConfig({ entities: ["sensor.a", "sensor.b"] });
+const base = Date.now();
+const resetA = base + 5 * day;
+const resetB = base + 40 * day;
+rows._hass = { states: {
+  "sensor.a": { state: "100", attributes: { window_started_at: new Date(base - 2 * day).toISOString(), resets_at: new Date(resetA).toISOString() } },
+  "sensor.b": { state: "10", attributes: { window_started_at: new Date(base - day).toISOString(), resets_at: new Date(resetB).toISOString() } },
+} };
+const ownA = rows._windowFor("sensor.a");
+const phrase = rows._statusFor(rows._projectionFor("sensor.a", ownA), ownA);
+assert.equal(phrase.warn, true);
+assert.equal(phrase.text, `Limit reached — ${rows._resetPhrase(ownA, Date.now()).verb.toLowerCase()} ${rows._resetPhrase(ownA, Date.now()).detail}`);
+assert.match(phrase.text, new RegExp(rows._fmtDate(resetA)), "uses the source's own reset, not the axis end");
+assert.equal(rows._window().end, resetB, "axis still spans to the latest reset");
+
 console.log("Card registration and visual form smoke tests passed");
