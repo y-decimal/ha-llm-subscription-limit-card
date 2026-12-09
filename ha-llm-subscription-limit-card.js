@@ -1059,6 +1059,62 @@ class UsageMeterCard extends HTMLElement {
           + ` font-size="12" font-weight="600" fill="${colour}">limit reached</text>`);
       }
 
+      // A series whose window closes before the chart does resets inside the
+      // view. Draw its next cycle: a short eased drop to zero at the reset, then
+      // a dashed climb at the pace it is averaging now.
+      const resetAt = series.window.end;
+      const room = window.end - resetAt;
+      const axisSpan = window.end - window.start;
+      const visible = Math.max(2 * 3600000, axisSpan * 0.02);
+      if (Number.isFinite(percent) && resetAt > info.now + 60000 && room > visible) {
+        const hasForecast = Boolean(own && own.projected !== null);
+        const reached = percent >= 100;
+        const atReset = hasForecast
+          ? Math.min(own.projected, yMax)
+          : Math.min(percent, yMax);
+        // At the limit there is nothing left to forecast, so the whole stretch
+        // to the reset carries the drop. With a forecast line running to the
+        // reset, the drop is a short shoulder just past it.
+        const shoulder = Math.min(axisSpan * 0.06, (series.window.end - series.window.start) * 0.2, room / 2);
+        const dropStart = reached && !hasForecast ? info.now : resetAt;
+        const dropEnd = dropStart === resetAt ? resetAt + shoulder : resetAt;
+        const x0 = x(dropStart);
+        const x1 = x(dropEnd);
+        const yTop = y(atReset);
+        const base = y(0);
+        const dx = x1 - x0;
+
+        // A young series without a forecast would otherwise start its drop out
+        // of nowhere: hold it at its current value until the reset.
+        if (!hasForecast && !reached) {
+          marks.push(`<line x1="${xNow.toFixed(1)}" y1="${yTop.toFixed(1)}"`
+            + ` x2="${x(resetAt).toFixed(1)}" y2="${yTop.toFixed(1)}" stroke="${colour}"`
+            + ` stroke-width="1.5" stroke-dasharray="3 4" opacity="0.45"/>`);
+        }
+
+        // Eased rather than a vertical cliff, but still dashed: it is a model,
+        // not recorded history.
+        marks.push(`<path d="M${x0.toFixed(1)},${yTop.toFixed(1)}`
+          + ` C${(x0 + dx * 0.55).toFixed(1)},${yTop.toFixed(1)}`
+          + ` ${(x1 - dx * 0.12).toFixed(1)},${base.toFixed(1)}`
+          + ` ${x1.toFixed(1)},${base.toFixed(1)}" fill="none" stroke="${colour}"`
+          + ` stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round"/>`);
+
+        const climbRate = own && isFinite(own.rate) ? own.rate : 0;
+        if (climbRate > 0) {
+          const from = dropEnd;
+          const hours = Math.max(0, (window.end - from) / 3600000);
+          const climb = Math.min(100, climbRate * hours);
+          if (climb >= 1) {
+            const xClimb = x(from + (climb / climbRate) * 3600000);
+            marks.push(`<line x1="${x1.toFixed(1)}" y1="${base.toFixed(1)}"`
+              + ` x2="${Math.min(xClimb, right).toFixed(1)}" y2="${y(climb).toFixed(1)}"`
+              + ` stroke="${colour}" stroke-width="2" stroke-dasharray="6 4"`
+              + ` opacity="0.8" stroke-linecap="round"/>`);
+          }
+        }
+      }
+
       if (Number.isFinite(percent)) {
         marks.push(`<circle cx="${xNow.toFixed(1)}" cy="${y(percent).toFixed(1)}" r="3.5" fill="${colour}"`
           + ` stroke="var(--card-background-color)" stroke-width="2"/>`);

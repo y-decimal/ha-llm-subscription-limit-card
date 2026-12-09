@@ -287,6 +287,43 @@ assert.doesNotThrow(() => {
 }, "multi renderer handles a projection above 100 %");
 assert.match(overSvg, /stroke-dasharray="4 4"/, "crossing guide drawn per series");
 
+// A source that resets before the axis ends gets its next cycle: a drop to zero
+// at the reset, then a dashed climb at the pace it is averaging now.
+const cycle = Object.create(Card.prototype);
+cycle.shadowRoot = { innerHTML: "", querySelector: stub };
+cycle.setConfig({ entity: "sensor.a", entities: ["sensor.b"] });
+const cycleStart = base - 2 * day;
+const cycleStates = (resetForA) => ({ states: {
+  "sensor.a": { state: "100", attributes: {
+    window_started_at: new Date(cycleStart).toISOString(),
+    resets_at: new Date(resetForA).toISOString(),
+  } },
+  "sensor.b": { state: "10", attributes: {
+    window_started_at: new Date(base - day).toISOString(),
+    resets_at: new Date(resetB).toISOString(),
+  } },
+} });
+cycle._hass = cycleStates(resetA);
+cycle._points = [];
+cycle._pointsSource = "history";
+cycle._extras = [{ entity: "sensor.b", points: [], source: "history",
+  window: { start: base - day, end: resetB } }];
+cycle.clientWidth = 700;
+const cycleSvg = cycle._svg(
+  { percent: 100, projected: null, now: base },
+  { start: cycleStart, end: resetB },
+);
+assert.match(cycleSvg, /<path d="M/, "a reset inside the axis draws a drop to zero");
+assert.match(cycleSvg, /opacity="0.8"/, "the climb after the reset is drawn");
+
+cycle._hass = cycleStates(resetB);
+const sameSvg = cycle._svg(
+  { percent: 100, projected: null, now: base },
+  { start: cycleStart, end: resetB },
+);
+assert.doesNotMatch(sameSvg, /<path d="M/,
+  "no reset marker when the window ends with the axis");
+
 // Multi-source layout: combined by default, swipe on request, same card type.
 const paged = Object.create(Card.prototype);
 paged.shadowRoot = { innerHTML: "", querySelector: stub };
