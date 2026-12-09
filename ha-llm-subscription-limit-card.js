@@ -36,6 +36,7 @@ const SERIES_COLOURS = ["#1e88e5", "#8e24aa", "#f4511e", "#00897b", "#d81b60", "
 const CSS = `
   :host {
     display: block;
+    height: 100%;
     --usage-amber: #e0a800;
     /* One shade lighter than the theme's green / the amber, keeping whatever
        hue the theme uses. The plain hex first is the fallback for browsers
@@ -45,7 +46,10 @@ const CSS = `
     --line-amber: #f0b429;
     --line-amber: color-mix(in srgb, var(--usage-amber) 78%, white);
   }
-  ha-card { padding: 12px 14px 10px; }
+  /* Fill the grid cell: a row's shorter cards then stretch to the tallest, and
+     the chart takes the extra height rather than leaving a gap at the bottom. */
+  ha-card { padding: 12px 14px 10px; height: 100%; box-sizing: border-box;
+            display: flex; flex-direction: column; }
   .head { font-size: 20px; font-weight: 600; color: var(--primary-text-color); line-height: 1.2; }
   .head .num { font-weight: 600; }
   .sub { margin-top: 2px; font-size: 13px; color: var(--secondary-text-color); }
@@ -57,10 +61,12 @@ const CSS = `
   .status-row.warn { color: var(--warning-color, #e0a800); }
   .rate-row b { color: var(--primary-text-color); font-weight: 600; }
   .status.ok { color: var(--secondary-text-color); }
-  /* Fixed height on purpose: the SVG is replaced in place, and a collapsing
-     box would shorten the page and pull the dashboard scroll to the top. */
-  .chart { height: 230px; margin-top: 6px; }
-  .chart svg { display: block; width: 100%; height: 230px; }
+  /* 230 px is the floor, not the height: the SVG is replaced in place and a
+     collapsing box would shorten the page and pull the scroll to the top, so
+     the chart grows only when a taller sibling stretches the card. It is taken
+     out of flow so its drawn height cannot feed back into the flex basis. */
+  .chart { position: relative; flex: 1 1 auto; min-height: 230px; margin-top: 6px; }
+  .chart svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
   .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
           margin-top: 6px; font-size: 13px; color: var(--secondary-text-color); }
   .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
@@ -646,6 +652,7 @@ class UsageMeterCard extends HTMLElement {
       info ? info.projected : "",
       percent,
       Math.round(this.clientWidth / 10),
+      Math.round(this._refs.chart.clientHeight || 0),
     ].join("|");
     if (signature !== this._chartSig) {
       this._chartSig = signature;
@@ -1085,7 +1092,9 @@ class UsageMeterCard extends HTMLElement {
       return `<div class="empty">No window data yet</div>`;
     }
     const width = Math.max(320, this.clientWidth || 500);
-    const height = 230;
+    // Normally 230. When a taller card in the same row stretches this one, the
+    // chart is redrawn at the height it actually has instead of being scaled.
+    const height = Math.max(230, Math.round(this._refs?.chart?.clientHeight || 0));
     const pad = { l: 44, r: 16, t: 12, b: 26 };
     const innerW = width - pad.l - pad.r;
     const innerH = height - pad.t - pad.b;
@@ -1294,24 +1303,27 @@ class UsageMeterCard extends HTMLElement {
 const SWIPE_CSS = `
   :host {
     display: block;
+    height: 100%;
     --line-usage: #66bb6a;
     --line-usage: color-mix(in srgb, var(--success-color, #43a047) 75%, white);
   }
-  ha-card { padding: 0; overflow: hidden; }
-  .headline { padding: 14px 14px 0; }
+  ha-card { padding: 0; overflow: hidden; height: 100%; box-sizing: border-box;
+            display: flex; flex-direction: column; }
+  .headline { padding: 14px 14px 0; flex: 0 0 auto; }
   .headline[hidden] { display: none; }
   .headline .title { font-size: 15px; font-weight: 600; color: var(--primary-text-color); }
   .headline .sub { margin-top: 2px; font-size: 12px; color: var(--secondary-text-color); }
-  .stage { overflow: hidden; touch-action: pan-y; user-select: none;
+  .stage { flex: 1 1 auto; overflow: hidden; touch-action: pan-y; user-select: none;
            -webkit-user-select: none; cursor: grab; outline: none; }
   .stage:active { cursor: grabbing; }
   .stage:focus-visible { box-shadow: inset 0 0 0 2px var(--primary-color); }
-  .track { display: flex; align-items: stretch; will-change: transform; }
+  .track { display: flex; align-items: stretch; height: 100%; will-change: transform; }
   .track.animate { transition: transform 220ms ease; }
-  .page { flex: 0 0 100%; min-width: 0; }
+  .page { flex: 0 0 100%; min-width: 0; height: 100%; }
   /* The outer ha-card owns the chrome; each inner page keeps only its padding. */
   .page > llm-subscription-limit-card {
     display: block;
+    height: 100%;
     --ha-card-background: transparent;
     --ha-card-border-width: 0;
     --ha-card-border-radius: 0;
