@@ -1148,6 +1148,11 @@ class UsageMeterSwipeCard extends HTMLElement {
     this._active = UsageMeterSwipeCard.clamp(remembered >= 0 ? remembered : 0, series.length);
     this._syncLabels();
     this._goTo(this._active, false);
+    // Editing an already-rendered card reuses the element with hass still set;
+    // the freshly built pages need it too, without waiting for the next tick.
+    if (this._hass) {
+      for (const item of this._pages) item.card.hass = this._hass;
+    }
   }
 
   set hass(hass) {
