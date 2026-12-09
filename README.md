@@ -69,10 +69,11 @@ hatched forecast band and the over-limit wedge — because overlapping fills rea
 as noise. The single-source card keeps all three.
 
 A source that resets **before the axis ends** also gets its next cycle drawn: a
-dashed, eased drop to zero at its reset and then a dashed climb again at the
-pace it is averaging now, capped at 100 %. A source already at its limit has
-nothing left to forecast, so the whole stretch from now to its reset carries the
-drop. Both are models, like the forecast, so they use the same dashed style.
+dashed line holds its value to the reset, drops straight down to zero there
+(corners lightly rounded, so it is a 90° drop rather than a wedge) and then
+climbs again at the pace it is averaging now, capped at 100 %. A source already
+at its limit simply holds at that value until its reset. Both are models, like
+the forecast, so they use the same dashed style.
 
 `entities` alone also works — the first entry then becomes primary — which is
 how the dashboard was configured before the editor gained the field.
