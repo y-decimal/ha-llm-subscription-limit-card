@@ -196,7 +196,14 @@ editor._changed({ detail: { value: {
 assert.equal(changed[0].names["sensor.a"], "Main");
 assert.equal(changed[0].names["sensor.b"], "Backup");
 assert.equal(JSON.stringify(changed[0].entities), '["sensor.b"]');
+assert.equal(changed[0].layout, "combined", "the layout defaults to combined");
+assert.equal(changed[0].type, "custom:llm-subscription-limit-card");
 assert.equal("label__sensor.a" in changed[0], false, "label keys are not left in the config");
+editor._config = { entity: "sensor.a", entities: ["sensor.b"], names: {}, layout: "swipe" };
+editor._changed({ detail: { value: {
+  entity: "sensor.a", entities: ["sensor.b"], layout: "swipe", title: "", subtitle: "",
+} } });
+assert.equal(changed[1].layout, "swipe", "the editor preserves the swipe layout");
 
 // The y axis stops at 150 % however wild the projection is.
 const scaled = Object.create(Card.prototype);
@@ -280,35 +287,28 @@ assert.doesNotThrow(() => {
 }, "multi renderer handles a projection above 100 %");
 assert.match(overSvg, /stroke-dasharray="4 4"/, "crossing guide drawn per series");
 
-// The swipe card is registered, clamps at its ends, and shares the label logic.
-const Swipe = registry.get("llm-subscription-limit-swipe-card");
-assert.ok(Swipe, "swipe card element must be registered");
-assert.equal(context.window.customCards[2].type, "llm-subscription-limit-swipe-card");
-assert.equal(Swipe.clamp(-2, 3), 0, "first page is a hard stop");
-assert.equal(Swipe.clamp(7, 3), 2, "last page is a hard stop");
-assert.equal(Swipe.clamp(1, 3), 1);
-assert.equal(
-  JSON.stringify(Card.labelsFor(
-    [{ entity: "sensor.a" }, { entity: "sensor.b" }],
-    { states: {
-      "sensor.a": { attributes: { friendly_name: "OpenCode Go Monthly usage" } },
-      "sensor.b": { attributes: { friendly_name: "OpenCode Backup Monthly usage" } },
-    } },
-  )),
-  '["OpenCode Go","OpenCode Backup"]',
-  "the swipe card uses the same short labels as the multi card",
-);
+// Multi-source layout: combined by default, swipe on request, same card type.
+const paged = Object.create(Card.prototype);
+paged.shadowRoot = { innerHTML: "", querySelector: stub };
+paged._render = () => {}; // DOM rendering is covered by the jsdom harness
+paged.setConfig({ entities: ["sensor.a", "sensor.b"], layout: "swipe" });
+assert.equal(paged.config.layout, "swipe");
+assert.equal(paged._isSwipe(), true);
+assert.equal(paged.getCardSize(), 7);
+assert.equal(Card.clamp(-2, 3), 0, "first page is a hard stop");
+assert.equal(Card.clamp(7, 3), 2, "last page is a hard stop");
+assert.equal(Card.clamp(1, 3), 1);
 
-// Editing a swipe card keeps its own card type.
-const swipeEditor = Object.create(Editor.prototype);
-swipeEditor._config = {
-  type: "custom:llm-subscription-limit-swipe-card",
-  entity: "sensor.a",
-  entities: [],
-};
-const swipeChanges = [];
-swipeEditor.dispatchEvent = (event) => swipeChanges.push(event.detail.config);
-swipeEditor._changed({ detail: { value: { entity: "sensor.a", entities: [], title: "", subtitle: "" } } });
-assert.equal(swipeChanges[0].type, "custom:llm-subscription-limit-swipe-card");
+paged.setConfig({ entities: ["sensor.a", "sensor.b"] });
+assert.equal(paged.config.layout, "combined", "combined is the default");
+assert.equal(paged._isSwipe(), false);
+assert.equal(paged.getCardSize(), 6);
+
+paged.setConfig({ entity: "sensor.a", layout: "swipe" });
+assert.equal(paged._isSwipe(), false, "one source ignores the swipe layout");
+
+assert.equal(registry.has("llm-subscription-limit-swipe-card"), false,
+  "the swipe layout is not a second card element");
+assert.equal(context.window.customCards.length, 2);
 
 console.log("Card registration and visual form smoke tests passed");

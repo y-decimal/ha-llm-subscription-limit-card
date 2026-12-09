@@ -98,6 +98,11 @@ class UsageMeterCard extends HTMLElement {
     this._fetchedAt = 0;
     this._fetchKey = "";
     this._fetching = false;
+    this._swipeBuilt = false;
+    this._swipePages = [];
+    this._swipeActive = 0;
+    this._swipePointer = null;
+    this._swipeDragging = false;
   }
 
   /* One place that decides what the series are: `entity` is the primary,
@@ -118,6 +123,10 @@ class UsageMeterCard extends HTMLElement {
     });
   }
 
+  static clamp(index, total) {
+    return Math.max(0, Math.min(total - 1, index));
+  }
+
   setConfig(config) {
     if (!config) {
       throw new Error("llm-subscription-limit-card: configuration is required");
@@ -129,19 +138,37 @@ class UsageMeterCard extends HTMLElement {
     if (!series.length) {
       throw new Error("llm-subscription-limit-card: 'entity' or 'entities' is required");
     }
-    this.config = { title: "", subtitle: "", refresh_seconds: 300, ...config, series };
+    const previousSwipe = this._swipePages?.[this._swipeActive]?.entity;
+    const layout = config.layout === "swipe" ? "swipe" : "combined";
+    this.config = { title: "", subtitle: "", refresh_seconds: 300, ...config, layout, series };
     this.config.entities = series.map((item) => item.entity);
-    // The first entity stays the primary: it defines the window, the forecast
-    // and the header value, exactly as in single-source mode.
+    // The first entity stays the primary for the combined chart: it defines the
+    // forecast and the header value, exactly as in single-source mode.
     this.config.entity = this.config.entities[0];
     this._points = null;
     this._extras = [];
     this._fetchKey = "";
+    // A config change can change the layout or the page set; rebuild the DOM.
+    this._refs = null;
+    this._swipeBuilt = false;
+    this._swipePages = [];
+    this._swipePointer = null;
+    this._swipeDragging = false;
+    const remembered = previousSwipe ? this.config.entities.indexOf(previousSwipe) : -1;
+    this._swipeActive = UsageMeterCard.clamp(
+      remembered >= 0 ? remembered : 0,
+      series.length,
+    );
     this._render();
   }
 
   set hass(hass) {
     this._hass = hass;
+    if (!this.config) return;
+    if (this._isSwipe()) {
+      this._syncSwipe();
+      return;
+    }
     this._maybeFetch();
     // HA hands us a new hass object on every state change in the instance.
     // Re-rendering on each one is wasteful, so render at most every 5 s and
@@ -162,13 +189,21 @@ class UsageMeterCard extends HTMLElement {
     return [...stamps, Math.floor(Date.now() / 60000)].join("|");
   }
 
+  /* The multi-source layout: one combined chart, or one source per page. */
+  _isSwipe() {
+    return this.config?.layout === "swipe" && (this.config?.series?.length || 0) > 1;
+  }
+
   getCardSize() {
-    return 6;
+    return this._isSwipe() ? 7 : 6;
   }
 
   connectedCallback() {
     if (!this._observer && window.ResizeObserver) {
-      this._observer = new ResizeObserver(() => this._render());
+      this._observer = new ResizeObserver(() => {
+        // The pages own their own charts and resize observers.
+        if (!this._isSwipe()) this._render();
+      });
       this._observer.observe(this);
     }
   }
@@ -499,6 +534,10 @@ class UsageMeterCard extends HTMLElement {
 
   _render() {
     if (!this.config) return;
+    if (this._isSwipe()) {
+      this._renderSwipe();
+      return;
+    }
     const st = this._state();
     if (!this._hass || !st) {
       // Transient states only; the skeleton is rebuilt once real data exists.
@@ -648,6 +687,189 @@ class UsageMeterCard extends HTMLElement {
       legendRow: pick(".legend"),
     };
     return this._refs;
+  }
+
+  /* ---------- swipe layout: one source per page ---------- */
+
+  _renderSwipe() {
+    if (!this._swipeBuilt) this._buildSwipe();
+    this._syncSwipe();
+  }
+
+  /* A thin shell around ordinary single-source cards: each page is the same
+     renderer with one entity, so nothing about the one-source look is rebuilt
+     or approximated here. */
+  _buildSwipe() {
+    this._refs = null;
+    this._swipeDotsSignature = "";
+    this._swipeActive = UsageMeterCard.clamp(this._swipeActive, this.config.series.length);
+    this.shadowRoot.innerHTML = `
+      <style>${SWIPE_CSS}</style>
+      <ha-card>
+        <div class="headline" hidden><div class="title"></div><div class="sub"></div></div>
+        <div class="stage" tabindex="0" role="group" aria-roledescription="carousel">
+          <div class="track"></div>
+        </div>
+        <div class="dots" role="group" aria-label="Sources"></div>
+      </ha-card>`;
+    const pick = (selector) => this.shadowRoot.querySelector(selector);
+    this._swipeStage = pick(".stage");
+    this._swipeTrack = pick(".track");
+    this._swipeDots = pick(".dots");
+    this._swipePages = this.config.series.map((item, index) => {
+      const page = document.createElement("div");
+      page.className = "page";
+      const card = document.createElement("llm-subscription-limit-card");
+      card.setConfig({
+        entity: item.entity,
+        names: item.name ? { [item.entity]: item.name } : {},
+        title: item.name || "",
+        subtitle: "",
+        // Never recurse into swipe mode from a page.
+        layout: "combined",
+      });
+      // Keep the account's identity from the combined chart: green, blue, …
+      if (index > 0) {
+        card.style.setProperty(
+          "--line-usage",
+          SERIES_COLOURS[(index - 1) % SERIES_COLOURS.length],
+        );
+      }
+      page.appendChild(card);
+      this._swipeTrack.appendChild(page);
+      return { entity: item.entity, page, card };
+    });
+    this._swipeBuilt = true;
+    this._renderSwipeDots();
+    this._bindSwipe();
+    this._goToSwipe(this._swipeActive, false);
+  }
+
+  _syncSwipe() {
+    if (!this._swipeBuilt) this._buildSwipe();
+    const labels = this._labels();
+    this._swipePages.forEach((item, index) => item.card._setLabel(labels[index]));
+    this._renderSwipeDots();
+    const headline = this.shadowRoot.querySelector(".headline");
+    if (headline) {
+      const title = this.config.title || "";
+      const subtitle = this.config.subtitle || "";
+      headline.hidden = !title && !subtitle;
+      headline.querySelector(".title").textContent = title;
+      headline.querySelector(".sub").textContent = subtitle;
+    }
+    if (this._hass) {
+      for (const item of this._swipePages) item.card.hass = this._hass;
+    }
+  }
+
+  _renderSwipeDots() {
+    if (!this._swipeDots) return;
+    const labels = this._labels();
+    const signature = this._swipePages
+      .map((item, index) => `${item.entity}\u0000${labels[index]}`)
+      .join("\u0001");
+    if (signature === this._swipeDotsSignature
+        && this._swipeDots.children.length === this._swipePages.length) {
+      this._updateSwipeDots();
+      return;
+    }
+    this._swipeDotsSignature = signature;
+    this._swipeDots.hidden = this._swipePages.length < 2;
+    this._swipeDots.textContent = "";
+    this._swipePages.forEach((item, index) => {
+      const dot = document.createElement("button");
+      dot.type = "button";
+      dot.className = "dot";
+      dot.dataset.index = String(index);
+      dot.title = labels[index] || item.entity;
+      dot.setAttribute("aria-label", `Show ${labels[index] || item.entity}`);
+      dot.style.setProperty(
+        "--dot-colour",
+        index === 0
+          ? "var(--line-usage)"
+          : SERIES_COLOURS[(index - 1) % SERIES_COLOURS.length],
+      );
+      dot.addEventListener("click", () => this._goToSwipe(index));
+      this._swipeDots.appendChild(dot);
+    });
+    this._updateSwipeDots();
+  }
+
+  _updateSwipeDots() {
+    if (!this._swipeDots) return;
+    [...this._swipeDots.children].forEach((dot, index) => {
+      dot.setAttribute("aria-current", index === this._swipeActive ? "true" : "false");
+    });
+  }
+
+  _goToSwipe(index, animate = true) {
+    if (!this._swipePages.length) return;
+    this._swipeActive = UsageMeterCard.clamp(index, this._swipePages.length);
+    this._swipeTrack.classList.toggle("animate", Boolean(animate));
+    this._swipeTrack.style.transform = `translateX(${-this._swipeActive * 100}%)`;
+    this._swipePages.forEach((item, pageIndex) => {
+      item.page.setAttribute("aria-hidden", pageIndex === this._swipeActive ? "false" : "true");
+    });
+    this._updateSwipeDots();
+  }
+
+  _bindSwipe() {
+    const stage = this._swipeStage;
+    if (!stage) return;
+    stage.addEventListener("pointerdown", (event) => {
+      if (event.button !== undefined && event.button !== 0) return;
+      if (this._swipePages.length < 2) return;
+      this._swipePointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0 };
+      this._swipeDragging = false;
+      try {
+        stage.setPointerCapture(event.pointerId);
+      } catch (error) {
+        // Pointer capture is an optimisation; dragging works without it.
+      }
+    });
+    stage.addEventListener("pointermove", (event) => {
+      const pointer = this._swipePointer;
+      if (!pointer || event.pointerId !== pointer.id) return;
+      const dx = event.clientX - pointer.x;
+      const dy = event.clientY - pointer.y;
+      if (!this._swipeDragging) {
+        if (Math.abs(dx) < 8 || Math.abs(dx) <= Math.abs(dy) * 1.2) return;
+        this._swipeDragging = true;
+        this._swipeTrack.classList.remove("animate");
+      }
+      pointer.dx = dx;
+      // Resist the ends instead of letting a page pull away from the card.
+      const atStart = this._swipeActive === 0 && dx > 0;
+      const atEnd = this._swipeActive === this._swipePages.length - 1 && dx < 0;
+      const shift = atStart || atEnd ? dx * 0.35 : dx;
+      this._swipeTrack.style.transform =
+        `translateX(calc(${-this._swipeActive * 100}% + ${shift}px))`;
+      if (event.cancelable) event.preventDefault();
+    });
+    const finish = (event) => {
+      const pointer = this._swipePointer;
+      if (!pointer || event.pointerId !== pointer.id) return;
+      this._swipePointer = null;
+      const dx = event.type === "pointercancel" ? 0 : pointer.dx;
+      if (this._swipeDragging && Math.abs(dx) >= 40) {
+        this._goToSwipe(this._swipeActive + (dx < 0 ? 1 : -1));
+      } else {
+        this._goToSwipe(this._swipeActive);
+      }
+      this._swipeDragging = false;
+    };
+    stage.addEventListener("pointerup", finish);
+    stage.addEventListener("pointercancel", finish);
+    stage.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowRight") {
+        this._goToSwipe(this._swipeActive + 1);
+        event.preventDefault();
+      } else if (event.key === "ArrowLeft") {
+        this._goToSwipe(this._swipeActive - 1);
+        event.preventDefault();
+      }
+    });
   }
 
   /* One point per local day, keeping the last value of that day. The console
@@ -1060,12 +1282,12 @@ class UsageMeterCard extends HTMLElement {
   }
 }
 
-/* One source at a time.
+/* Styles for layout: swipe (one source per page).
 
-   This card is deliberately thin: each configured source is rendered by the
-   normal single-source card, unchanged, and the wrapper only slides between
-   those pages. Nothing is approximated, so a page looks exactly like a normal
-   one-source card — shading, "now" guide, forecast and legend included.
+   The layout is deliberately thin: each configured source is rendered by this
+   same card in single-source mode, unchanged, and the outer element only slides
+   between those pages. Nothing is approximated, so a page looks exactly like a
+   normal one-source card — shading, "now" guide, forecast and legend included.
 
    Navigation: a horizontal drag/swipe, the dots, or the left/right arrow keys.
    The first and last pages are hard stops; the dots jump anywhere. */
@@ -1105,231 +1327,6 @@ const SWIPE_CSS = `
   .dot[aria-current="true"] { opacity: 1; transform: scale(1.2); }
 `;
 
-class UsageMeterSwipeCard extends HTMLElement {
-  static getStubConfig(hass, entities = [], entitiesFallback = []) {
-    return UsageMeterCard.getStubConfig(hass, entities, entitiesFallback);
-  }
-
-  static getConfigElement() {
-    return document.createElement("llm-subscription-limit-card-editor");
-  }
-
-  static clamp(index, total) {
-    return Math.max(0, Math.min(total - 1, index));
-  }
-
-  constructor() {
-    super();
-    this.attachShadow({ mode: "open" });
-    this._pages = [];
-    this._active = 0;
-    this._pointer = null;
-    this._dragging = false;
-  }
-
-  setConfig(config) {
-    if (!config) {
-      throw new Error("llm-subscription-limit-swipe-card: configuration is required");
-    }
-    if (config.entity && Array.isArray(config.entity)) {
-      throw new Error("llm-subscription-limit-swipe-card: 'entity' must be a single entity id");
-    }
-    const series = UsageMeterCard.seriesFrom(config);
-    if (!series.length) {
-      throw new Error("llm-subscription-limit-swipe-card: 'entity' or 'entities' is required");
-    }
-    const previous = this._pages[this._active]?.entity;
-    this.config = { title: "", subtitle: "", refresh_seconds: 300, ...config, series };
-    this.config.entities = series.map((item) => item.entity);
-    this.config.entity = this.config.entities[0];
-    this._series = series;
-    this._build();
-    const remembered = previous ? this.config.entities.indexOf(previous) : -1;
-    this._active = UsageMeterSwipeCard.clamp(remembered >= 0 ? remembered : 0, series.length);
-    this._syncLabels();
-    this._goTo(this._active, false);
-    // Editing an already-rendered card reuses the element with hass still set;
-    // the freshly built pages need it too, without waiting for the next tick.
-    if (this._hass) {
-      for (const item of this._pages) item.card.hass = this._hass;
-    }
-  }
-
-  set hass(hass) {
-    this._hass = hass;
-    if (!this.config) return;
-    this._syncLabels();
-    for (const item of this._pages) item.card.hass = hass;
-  }
-
-  getCardSize() {
-    return 7;
-  }
-
-  _build() {
-    this.shadowRoot.innerHTML = `
-      <style>${SWIPE_CSS}</style>
-      <ha-card>
-        <div class="headline" hidden><div class="title"></div><div class="sub"></div></div>
-        <div class="stage" tabindex="0" role="group" aria-roledescription="carousel">
-          <div class="track"></div>
-        </div>
-        <div class="dots" role="group" aria-label="Sources"></div>
-      </ha-card>`;
-    const pick = (selector) => this.shadowRoot.querySelector(selector);
-    const track = pick(".track");
-    const dots = pick(".dots");
-    this._stage = pick(".stage");
-    this._track = track;
-    this._dots = dots;
-    this._pages = this._series.map((item, index) => {
-      const page = document.createElement("div");
-      page.className = "page";
-      const card = document.createElement("llm-subscription-limit-card");
-      card.setConfig({
-        entity: item.entity,
-        names: item.name ? { [item.entity]: item.name } : {},
-        title: item.name || "",
-        subtitle: "",
-      });
-      // Keep the account's identity from the multi-source card: green, blue, …
-      if (index > 0) {
-        card.style.setProperty(
-          "--line-usage",
-          SERIES_COLOURS[(index - 1) % SERIES_COLOURS.length],
-        );
-      }
-      page.appendChild(card);
-      track.appendChild(page);
-      return { entity: item.entity, page, card };
-    });
-    this._renderDots();
-    this._bindSwipe();
-  }
-
-  /* Short labels, from names{} or the friendly names, shared with the multi card. */
-  _syncLabels() {
-    const labels = UsageMeterCard.labelsFor(this._series, this._hass);
-    this._pages.forEach((item, index) => item.card._setLabel(labels[index]));
-    this._renderDots();
-    const headline = this.shadowRoot.querySelector(".headline");
-    if (!headline) return;
-    const title = this.config.title || "";
-    const subtitle = this.config.subtitle || "";
-    headline.hidden = !title && !subtitle;
-    headline.querySelector(".title").textContent = title;
-    headline.querySelector(".sub").textContent = subtitle;
-  }
-
-  _renderDots() {
-    if (!this._dots) return;
-    const labels = UsageMeterCard.labelsFor(this._series, this._hass);
-    const signature = this._pages
-      .map((item, index) => `${item.entity}\u0000${labels[index]}`)
-      .join("\u0001");
-    if (signature === this._dotsSignature && this._dots.children.length === this._pages.length) {
-      this._updateDots();
-      return;
-    }
-    this._dotsSignature = signature;
-    this._dots.hidden = this._pages.length < 2;
-    this._dots.textContent = "";
-    this._pages.forEach((item, index) => {
-      const dot = document.createElement("button");
-      dot.type = "button";
-      dot.className = "dot";
-      dot.dataset.index = String(index);
-      dot.title = labels[index] || item.entity;
-      dot.setAttribute("aria-label", `Show ${labels[index] || item.entity}`);
-      dot.style.setProperty(
-        "--dot-colour",
-        index === 0
-          ? "var(--line-usage)"
-          : SERIES_COLOURS[(index - 1) % SERIES_COLOURS.length],
-      );
-      dot.addEventListener("click", () => this._goTo(index));
-      this._dots.appendChild(dot);
-    });
-    this._updateDots();
-  }
-
-  _updateDots() {
-    if (!this._dots) return;
-    [...this._dots.children].forEach((dot, index) => {
-      dot.setAttribute("aria-current", index === this._active ? "true" : "false");
-    });
-  }
-
-  _goTo(index, animate = true) {
-    if (!this._pages.length) return;
-    this._active = UsageMeterSwipeCard.clamp(index, this._pages.length);
-    this._track.classList.toggle("animate", Boolean(animate));
-    this._track.style.transform = `translateX(${-this._active * 100}%)`;
-    this._pages.forEach((item, pageIndex) => {
-      item.page.setAttribute("aria-hidden", pageIndex === this._active ? "false" : "true");
-    });
-    this._updateDots();
-  }
-
-  _bindSwipe() {
-    const stage = this._stage;
-    if (!stage) return;
-    stage.addEventListener("pointerdown", (event) => {
-      if (event.button !== undefined && event.button !== 0) return;
-      if (this._pages.length < 2) return;
-      this._pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0 };
-      this._dragging = false;
-      try {
-        stage.setPointerCapture(event.pointerId);
-      } catch (error) {
-        // Pointer capture is an optimisation; dragging works without it.
-      }
-    });
-    stage.addEventListener("pointermove", (event) => {
-      const pointer = this._pointer;
-      if (!pointer || event.pointerId !== pointer.id) return;
-      const dx = event.clientX - pointer.x;
-      const dy = event.clientY - pointer.y;
-      if (!this._dragging) {
-        if (Math.abs(dx) < 8 || Math.abs(dx) <= Math.abs(dy) * 1.2) return;
-        this._dragging = true;
-        this._track.classList.remove("animate");
-      }
-      pointer.dx = dx;
-      // Resist the ends instead of letting a page pull away from the card.
-      const atStart = this._active === 0 && dx > 0;
-      const atEnd = this._active === this._pages.length - 1 && dx < 0;
-      const shift = atStart || atEnd ? dx * 0.35 : dx;
-      this._track.style.transform =
-        `translateX(calc(${-this._active * 100}% + ${shift}px))`;
-      if (event.cancelable) event.preventDefault();
-    });
-    const finish = (event) => {
-      const pointer = this._pointer;
-      if (!pointer || event.pointerId !== pointer.id) return;
-      this._pointer = null;
-      const dx = event.type === "pointercancel" ? 0 : pointer.dx;
-      if (this._dragging && Math.abs(dx) >= 40) {
-        this._goTo(this._active + (dx < 0 ? 1 : -1));
-      } else {
-        this._goTo(this._active);
-      }
-      this._dragging = false;
-    };
-    stage.addEventListener("pointerup", finish);
-    stage.addEventListener("pointercancel", finish);
-    stage.addEventListener("keydown", (event) => {
-      if (event.key === "ArrowRight") {
-        this._goTo(this._active + 1);
-        event.preventDefault();
-      } else if (event.key === "ArrowLeft") {
-        this._goTo(this._active - 1);
-        event.preventDefault();
-      }
-    });
-  }
-}
-
 /* Editor: the stock form plus a free-text label for every selected series, so
    names are editable without YAML. Labels are stored in `names` by entity id. */
 class UsageMeterCardEditor extends HTMLElement {
@@ -1350,6 +1347,17 @@ class UsageMeterCardEditor extends HTMLElement {
     const schema = [
       { name: "entity", required: true, selector: { entity: { domain: "sensor" } } },
       { name: "entities", selector: { entity: { domain: "sensor", multiple: true, reorder: true } } },
+      {
+        name: "layout",
+        selector: {
+          select: {
+            options: [
+              { value: "combined", label: "One combined chart" },
+              { value: "swipe", label: "One source per page (swipe)" },
+            ],
+          },
+        },
+      },
       ...series.map((item) => ({
         name: `label__${item.entity}`,
         selector: { text: {} },
@@ -1361,6 +1369,7 @@ class UsageMeterCardEditor extends HTMLElement {
     const data = {
       entity: this._config.entity || series[0]?.entity,
       entities: extras,
+      layout: this._config.layout === "swipe" ? "swipe" : "combined",
       title: this._config.title || "",
       subtitle: this._config.subtitle || "",
     };
@@ -1382,14 +1391,18 @@ class UsageMeterCardEditor extends HTMLElement {
           const friendly = this._hass?.states?.[entity]?.attributes?.friendly_name;
           return friendly ? `Label for ${friendly}` : "Label";
         }
-        const swipe = String(this._config?.type || "").includes("swipe");
+        const swipe = this._config?.layout === "swipe";
         return ({
           entity: swipe ? "First source" : "Primary usage sensor",
           entities: swipe ? "More sources" : "Also show",
-          title: swipe ? "Card title" : "Title",
+          layout: "Multi-source layout",
+          title: "Title",
           subtitle: "Subtitle",
         })[field.name];
       };
+      this._form.computeHelper = (field) => (field.name === "layout"
+        ? "With more than one source: one combined chart, or one source per page."
+        : undefined);
       this._form.addEventListener("value-changed", (event) => this._changed(event));
       this.appendChild(this._form);
     }
@@ -1414,9 +1427,10 @@ class UsageMeterCardEditor extends HTMLElement {
     const entities = (Array.isArray(value.entities) ? value.entities : [])
       .filter((entity) => entity && entity !== value.entity);
     this._config = {
-      type: this._config.type || "custom:llm-subscription-limit-card",
+      type: "custom:llm-subscription-limit-card",
       entity: value.entity,
       entities,
+      layout: value.layout === "swipe" ? "swipe" : "combined",
       names,
       title: value.title || "",
       subtitle: value.subtitle || "",
@@ -1431,7 +1445,6 @@ class UsageMeterCardEditor extends HTMLElement {
 
 customElements.define("llm-subscription-limit-card", UsageMeterCard);
 customElements.define("llm-subscription-limit-card-editor", UsageMeterCardEditor);
-customElements.define("llm-subscription-limit-swipe-card", UsageMeterSwipeCard);
 
 /* Counts down to the integration's next poll.
 
@@ -1608,11 +1621,5 @@ window.customCards.push({
   type: "llm-subscription-refresh-badge",
   name: "Subscription refresh badge",
   description: "Shows when the usage sensors poll next; click to refresh now",
-  documentationURL: "https://github.com/y-decimal/ha-llm-subscription-limit-card",
-});
-window.customCards.push({
-  type: "llm-subscription-limit-swipe-card",
-  name: "LLM subscription limit (swipe)",
-  description: "One source per page; swipe or use the dots to switch between sources",
   documentationURL: "https://github.com/y-decimal/ha-llm-subscription-limit-card",
 });

@@ -12,9 +12,8 @@ and estimated forecasts. It is designed for the companion
 
 In Marketplace, add this repository by URL as a Dashboard custom repository and
 install it. Reload your browser, edit a dashboard, select **Add card**, then
-choose **LLM subscription limit** (or **LLM subscription limit (swipe)** for one
-source per page). Select an appropriate percentage sensor in the visual editor
-and optionally set a title and subtitle.
+choose **LLM subscription limit**. Select an appropriate percentage sensor in
+the visual editor and optionally set a title and subtitle.
 
 For YAML-managed dashboard resources, follow the installation dialog to add
 the resource manually. Install the companion integration separately and
@@ -102,35 +101,38 @@ names:
 
 ## One source at a time (swipe)
 
-When several accounts on one chart read as noise, the swipe card shows exactly
-one account per page. Each page is the ordinary single-source card, unchanged —
-shading, "now" guide, forecast, pace line and legend included — and a horizontal
-swipe moves to the next account.
+When several accounts on one chart read as noise, switch the multi-source
+layout: the same card then shows exactly one account per page. Each page is the
+ordinary single-source card, unchanged — shading, "now" guide, forecast, pace
+line and legend included — and a horizontal swipe moves to the next account.
+
+Set **Multi-source layout** to **One source per page (swipe)** in the visual
+editor, or in YAML:
 
 ```yaml
-type: custom:llm-subscription-limit-swipe-card
+type: custom:llm-subscription-limit-card
 entity: sensor.opencode_go_monthly_usage_2
 entities:
   - sensor.opencode_backup_monthly_usage
 names:
   sensor.opencode_go_monthly_usage_2: Main
   sensor.opencode_backup_monthly_usage: Backup
+layout: swipe
 title: Monthly - OpenCode      # optional heading above the pages
 ```
 
-The configuration is the same `entity` + `entities` + `names` as the normal
+`layout` defaults to `combined`, so existing cards are unaffected. The rest of
+the configuration is the same `entity` + `entities` + `names` as the combined
 card. `entity` and the first `entities` entry are simply the first two pages:
 there is no privileged source. Each page is titled with its short label
 ("Main", "Backup", …), and `title`/`subtitle` label the card as a whole.
 
 Drag or swipe horizontally, click a dot, or focus the chart and use the left and
 right arrow keys. The first and last page are hard stops, and the dots jump
-directly to any source. A single configured source shows one page and no dots.
-Each source keeps the colour it has on the multi-source card (green, blue, …),
-so the same account is recognisable in both cards.
-
-This is a separate card type (`custom:llm-subscription-limit-swipe-card`); the
-normal card and the swipe card can be used side by side.
+directly to any source. A single configured source ignores the layout and shows
+the normal one-source card with no dots. Each source keeps the colour it has on
+the combined chart (green, blue, …), so the same account is recognisable in both
+layouts.
 
 This is a new card type (`custom:llm-subscription-limit-card`), distinct from
 the older local `custom:usage-meter-card`, so existing dashboards remain
