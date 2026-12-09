@@ -204,6 +204,14 @@ editor._changed({ detail: { value: {
   entity: "sensor.a", entities: ["sensor.b"], layout: "swipe", title: "", subtitle: "",
 } } });
 assert.equal(changed[1].layout, "swipe", "the editor preserves the swipe layout");
+editor._changed({ detail: { value: {
+  entity: "sensor.a", entities: ["sensor.b"], title: "", subtitle: "",
+  "block__sensor.a": "sensor.monthly", "block__sensor.b": "",
+} } });
+assert.equal(changed[2].blocked_by["sensor.a"], "sensor.monthly");
+assert.equal("sensor.b" in changed[2].blocked_by, false, "an empty blocker is dropped");
+assert.equal("block__sensor.a" in changed[2], false, "blocker fields are not left in the config");
+assert.equal("blocked_by" in changed[1], false, "no blocker map when none is set");
 
 // The y axis stops at 150 % however wild the projection is.
 const scaled = Object.create(Card.prototype);
@@ -323,6 +331,117 @@ const sameSvg = cycle._svg(
 );
 assert.doesNotMatch(sameSvg, /<path d="M/,
   "no reset marker when the window ends with the axis");
+
+// A series blocked by a higher limit holds flat: it cannot grow into a limit
+// that its provider has already exhausted.
+const held = Object.create(Card.prototype);
+held.shadowRoot = { innerHTML: "", querySelector: stub };
+held.setConfig({
+  entity: "sensor.weekly",
+  entities: ["sensor.backup"],
+  blocked_by: { "sensor.weekly": "sensor.monthly" },
+});
+assert.equal(held.config.blocked_by["sensor.weekly"], "sensor.monthly");
+const heldStart = base - 2 * day;
+const weeklyReset = base + 5 * day;
+const heldStates = (monthlyPercent, monthlyReset = base + 9 * day) => ({ states: {
+  "sensor.weekly": { state: "71", attributes: {
+    window_started_at: new Date(heldStart).toISOString(),
+    resets_at: new Date(weeklyReset).toISOString(),
+    friendly_name: "OpenCode Go Weekly usage",
+  } },
+  "sensor.backup": { state: "0", attributes: {
+    window_started_at: new Date(heldStart).toISOString(),
+    resets_at: new Date(base + 40 * day).toISOString(),
+  } },
+  "sensor.monthly": { state: String(monthlyPercent), attributes: {
+    window_started_at: new Date(heldStart).toISOString(),
+    resets_at: new Date(monthlyReset).toISOString(),
+    friendly_name: "OpenCode Go Monthly usage",
+  } },
+} });
+
+held._hass = heldStates(100);
+const heldInfo = held._projectionFor("sensor.weekly", held._windowFor("sensor.weekly"));
+assert.equal(heldInfo.projected, 71, "a blocked series cannot grow before its reset");
+assert.equal(heldInfo.blockedUntil, base + 9 * day);
+assert.equal(heldInfo.blockedBy, "sensor.monthly");
+assert.match(
+  held._statusFor(heldInfo, held._windowFor("sensor.weekly")).text,
+  /^Blocked until .* — OpenCode Go Monthly is full$/,
+  "the status names the limit that holds the series",
+);
+
+// Not full means no block.
+held._hass = heldStates(70);
+const freeInfo = held._projectionFor("sensor.weekly", held._windowFor("sensor.weekly"));
+assert.ok(freeInfo.projected > 71, "below the limit the pace still applies");
+assert.equal(freeInfo.blockedUntil, undefined);
+
+// If the blocking limit renews before this window ends, the line holds and
+// only then resumes, at this series' own pace.
+const lateReset = base + 3 * day;
+held._hass = heldStates(100, lateReset);
+const lateInfo = held._projectionFor("sensor.weekly", held._windowFor("sensor.weekly"));
+assert.equal(lateInfo.resume, lateReset);
+assert.ok(lateInfo.projected > 100, "after the block lifts the projection climbs again");
+assert.ok(lateInfo.eta > lateReset, "the crossing is after the block lifts");
+
+// The combined renderer draws the flat hold and never a crossing while blocked.
+held._hass = heldStates(100);
+held._points = [[heldStart, 0], [base, 71]];
+held._pointsSource = "history";
+held._extras = [{ entity: "sensor.backup", points: [], source: "history",
+  window: held._windowFor("sensor.backup") }];
+held.clientWidth = 700;
+const heldWindow = { start: heldStart, end: base + 40 * day };
+const flatInfo = held._projectionFor("sensor.weekly", held._windowFor("sensor.weekly"));
+const flatSvg = held._svg(flatInfo, heldWindow);
+assert.match(flatSvg,
+  /<line x1="[\d.]+" y1="([\d.]+)" x2="[\d.]+" y2="\1" stroke="var\(--line-usage\)" stroke-width="2" stroke-dasharray="6 4"/,
+  "the forecast is a flat dashed line while blocked");
+assert.doesNotMatch(flatSvg, /stroke-dasharray="4 4"/,
+  "a blocked series never draws a limit-crossing guide");
+
+// After its own reset the series stays at zero until the higher limit renews.
+const blockedCycle = Object.create(Card.prototype);
+blockedCycle.shadowRoot = { innerHTML: "", querySelector: stub };
+blockedCycle.setConfig({
+  entity: "sensor.weekly",
+  entities: ["sensor.backup"],
+  blocked_by: { "sensor.weekly": "sensor.monthly" },
+});
+const cycleReset = base + 2 * day;
+const cycleUnblock = base + 4 * day;
+blockedCycle._hass = { states: {
+  "sensor.weekly": { state: "71", attributes: {
+    window_started_at: new Date(heldStart).toISOString(),
+    resets_at: new Date(cycleReset).toISOString(),
+  } },
+  "sensor.monthly": { state: "100", attributes: {
+    window_started_at: new Date(heldStart).toISOString(),
+    resets_at: new Date(cycleUnblock).toISOString(),
+  } },
+  "sensor.backup": { state: "10", attributes: {
+    window_started_at: new Date(heldStart).toISOString(),
+    resets_at: new Date(base + 10 * day).toISOString(),
+  } },
+} };
+blockedCycle._points = [];
+blockedCycle._pointsSource = "history";
+blockedCycle._extras = [{ entity: "sensor.backup", points: [], source: "history",
+  window: blockedCycle._windowFor("sensor.backup") }];
+blockedCycle.clientWidth = 700;
+const cycleWindow = { start: heldStart, end: base + 10 * day };
+const blockedSvg = blockedCycle._svg(
+  blockedCycle._projectionFor("sensor.weekly", blockedCycle._windowFor("sensor.weekly")),
+  cycleWindow,
+);
+// x(unblock) = 44 + (6 days / 12 days) * 640 = 364, and the baseline is y(0) = 204.
+assert.match(blockedSvg, /x2="364\.0" y2="204\.0"/,
+  "zero is held from the reset until the higher limit renews");
+assert.match(blockedSvg, /x1="364\.0" y1="204\.0"[^>]*opacity="0\.8"/,
+  "the climb starts at the higher limit's reset, not at this series' reset");
 
 // Multi-source layout: combined by default, swipe on request, same card type.
 const paged = Object.create(Card.prototype);

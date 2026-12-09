@@ -13,6 +13,8 @@
  *   title: Monthly                             # optional, shown before "21 % used"
  *   subtitle: Go usage                         # optional, e.g. "Go usage"
  *   refresh_seconds: 300                       # optional, matches the rest sensor's scan_interval
+ *   blocked_by:                                # optional: a limit that holds a series flat
+ *     sensor.opencode_go_weekly_usage_2: sensor.opencode_go_monthly_usage_2
  *   targets: [sensor.a, sensor.b]              # optional, what a click refreshes
  *                                              (defaults to the usage sensors)
  *
@@ -150,6 +152,18 @@ class UsageMeterCard extends HTMLElement {
     const previousSwipe = this._swipePages?.[this._swipeActive]?.entity;
     const layout = config.layout === "swipe" ? "swipe" : "combined";
     this.config = { title: "", subtitle: "", refresh_seconds: 300, ...config, layout, series };
+    // `blocked_by` maps a series to the sensor whose own limit stops it from
+    // growing (the monthly allowance for a weekly or five-hour series). The
+    // blocker may live on another card; the card only needs the entity id.
+    const blocked = config.blocked_by && typeof config.blocked_by === "object"
+      ? config.blocked_by
+      : {};
+    this.config.blocked_by = {};
+    for (const [entity, blocker] of Object.entries(blocked)) {
+      if (typeof blocker === "string" && blocker && blocker !== entity) {
+        this.config.blocked_by[entity] = blocker;
+      }
+    }
     this.config.entities = series.map((item) => item.entity);
     // The first entity stays the primary for the combined chart: it defines the
     // forecast and the header value, exactly as in single-source mode.
@@ -191,7 +205,11 @@ class UsageMeterCard extends HTMLElement {
   }
 
   _signature() {
-    const stamps = this.config.entities.map((id) => {
+    const watched = new Set([
+      ...this.config.entities,
+      ...Object.values(this.config.blocked_by || {}),
+    ]);
+    const stamps = [...watched].map((id) => {
       const state = this._hass?.states?.[id];
       return `${state?.state}:${state?.attributes?.checked_at ?? ""}`;
     });
@@ -299,6 +317,21 @@ class UsageMeterCard extends HTMLElement {
     return { start, end };
   }
 
+  /* A configured blocker that is at its limit stops this series growing until
+     the blocker's own window renews. The blocker is usually a longer window
+     (monthly) that lives on another card, so only its entity id is needed. */
+  _blockerFor(entity) {
+    const id = this.config?.blocked_by?.[entity];
+    if (!id || id === entity) return null;
+    const state = this._hass?.states?.[id];
+    if (!state) return null;
+    const percent = Number(state.state);
+    if (!isFinite(percent) || percent < 100) return null;
+    const until = this._windowFor(id)?.end;
+    if (!isFinite(until) || until <= Date.now() + 60000) return null;
+    return { entity: id, until };
+  }
+
   _projection() {
     return this._projectionFor(
       this.config.entity,
@@ -327,6 +360,25 @@ class UsageMeterCard extends HTMLElement {
     if (percent >= 100) {
       return { percent, rate, projected: null, eta: null, now,
                early: false, reached: true, short: this._isShort(w) };
+    }
+
+    // A limit from a longer window stops this one growing until it renews: a
+    // full monthly allowance blocks the weekly and five-hour allowances, so
+    // the line stays flat instead of climbing into a limit it cannot reach.
+    const blocker = this._blockerFor(entity);
+    if (blocker) {
+      const short = this._isShort(w);
+      // Short windows are bursty, and a window that just opened says nothing
+      // about its pace yet: both hold flat for the rest of the window.
+      const hold = short || fraction < EARLY_FRACTION;
+      const resume = hold ? w.end : Math.max(now, Math.min(blocker.until, w.end));
+      const hours = Math.max(0, (w.end - resume) / 3600000);
+      const projected = percent + rate * hours;
+      const eta = projected > 100 && rate > 0
+        ? resume + ((100 - percent) / rate) * 3600000
+        : null;
+      return { percent, rate, projected, eta, now, early: false, reached: false,
+               short, resume, blockedBy: blocker.entity, blockedUntil: blocker.until };
     }
 
     // A five-hour window is bursty: one long session can eat the whole
@@ -472,6 +524,23 @@ class UsageMeterCard extends HTMLElement {
 
   /* The status sentence, shared by the single and multi renderers. */
   _statusFor(info, window) {
+    if (info.blockedUntil) {
+      const name = this._blockerName(info.blockedBy);
+      const until = this._fmtDate(info.blockedUntil);
+      if (info.eta && info.projected > 100) {
+        return {
+          text: `Blocked until ${until} — then on pace to hit the limit ${this._fmtDate(info.eta)}`,
+          warn: true,
+        };
+      }
+      if (info.projected > info.percent + 0.5) {
+        return {
+          text: `Blocked until ${until} — then on pace to finish at ${Math.round(info.projected)} %`,
+          warn: true,
+        };
+      }
+      return { text: `Blocked until ${until} — ${name} is full`, warn: true };
+    }
     if (info.early) return { text: "Window just started — no forecast yet", warn: false };
     if (info.reached) {
       const phrase = this._resetPhrase(window, Date.now());
@@ -482,6 +551,14 @@ class UsageMeterCard extends HTMLElement {
       return { text: `On pace to hit the limit ${this._fmtDate(info.eta)}`, warn: true };
     }
     return { text: `On pace to finish at ${Math.round(info.projected)} %`, warn: false };
+  }
+
+  /* The blocking sensor's name, without the redundant "usage" suffix. */
+  _blockerName(entity) {
+    const named = this.config?.names?.[entity];
+    const friendly = this._hass?.states?.[entity]?.attributes?.friendly_name;
+    const name = String(named || friendly || "").replace(/\s+usage$/i, "").trim();
+    return name || "a higher allowance";
   }
 
   _fmtDate(ts) {
@@ -730,11 +807,14 @@ class UsageMeterCard extends HTMLElement {
       const page = document.createElement("div");
       page.className = "page";
       const card = document.createElement("llm-subscription-limit-card");
+      const blocker = this.config.blocked_by?.[item.entity];
       card.setConfig({
         entity: item.entity,
         names: item.name ? { [item.entity]: item.name } : {},
         title: item.name || "",
         subtitle: "",
+        // Each page keeps its own throttle link; it is a property of the series.
+        ...(blocker ? { blocked_by: { [item.entity]: blocker } } : {}),
         // Never recurse into swipe mode from a page.
         layout: "combined",
       });
@@ -1021,27 +1101,43 @@ class UsageMeterCard extends HTMLElement {
           + ` x2="${xNow.toFixed(1)}" y2="${y(percent).toFixed(1)}" stroke="${colour}"`
           + ` stroke-width="1.5" stroke-dasharray="3 4" opacity="0.55"/>`);
 
+        // A blocked series holds flat until the higher limit renews; only then
+        // does the forecast resume at this series' own pace.
+        const resume = Math.min(
+          Math.max(info.now, isFinite(own.resume) ? own.resume : info.now),
+          series.window.end,
+        );
+        const xResume = x(resume);
         let x2 = Math.min(x(series.window.end), right);
         let y2 = y(projected);
         if (projected > yMax) {
           const rise = projected - percent;
           const cut = rise > 0 ? (yMax - percent) / rise : 1;
-          x2 = Math.min(x(info.now + Math.max(0, Math.min(1, cut)) * (series.window.end - info.now)), right);
+          x2 = Math.min(
+            x(resume + Math.max(0, Math.min(1, cut)) * (series.window.end - resume)),
+            right,
+          );
           y2 = y(yMax);
         }
+        if (resume > info.now + 1000) {
+          marks.push(`<line x1="${xNow.toFixed(1)}" y1="${y(percent).toFixed(1)}"`
+            + ` x2="${xResume.toFixed(1)}" y2="${y(percent).toFixed(1)}" stroke="${colour}"`
+            + ` stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round"/>`);
+        }
         // Dashed, so a projection never reads as measured history.
-        marks.push(`<line x1="${xNow.toFixed(1)}" y1="${y(percent).toFixed(1)}"`
-          + ` x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${colour}"`
-          + ` stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round"/>`);
+        if (x2 > xResume + 1) {
+          marks.push(`<line x1="${xResume.toFixed(1)}" y1="${y(percent).toFixed(1)}"`
+            + ` x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${colour}"`
+            + ` stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round"/>`);
+        }
 
         // Crossing marker where this series reaches the allowance.
         if (projected > 100) {
           const rise = projected - percent;
           const fraction = rise > 0 ? (100 - percent) / rise : 1;
-          const xCross = Math.min(
-            xNow + Math.max(0, Math.min(1, fraction)) * (x(series.window.end) - xNow),
-            x2,
-          );
+          const tCross = resume
+            + Math.max(0, Math.min(1, fraction)) * (series.window.end - resume);
+          const xCross = Math.min(x(tCross), x2);
           marks.push(`<line x1="${xCross.toFixed(1)}" y1="${pad.t}" x2="${xCross.toFixed(1)}"`
             + ` y2="${pad.t + innerH}" stroke="${colour}" stroke-width="1"`
             + ` stroke-dasharray="4 4" opacity="0.45"/>`);
@@ -1100,12 +1196,22 @@ class UsageMeterCard extends HTMLElement {
             + ` stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round"/>`);
 
           const climbRate = own && isFinite(own.rate) ? own.rate : 0;
-          if (climbRate > 0) {
-            const hours = Math.max(0, (window.end - resetAt) / 3600000);
-            const climb = Math.min(100, climbRate * hours);
-            const xClimb = x(resetAt + (climb / climbRate) * 3600000);
-            if (climb >= 1 && xClimb > xReset + radius + 1) {
+          // After its own reset the series is still blocked until the higher
+          // limit renews, so the climb only starts then.
+          const climbFrom = Math.max(resetAt, own?.blockedUntil ?? resetAt);
+          if (climbRate > 0 && climbFrom < window.end) {
+            const startX = climbFrom > resetAt ? x(climbFrom) : xReset + radius;
+            if (climbFrom > resetAt) {
               marks.push(`<line x1="${(xReset + radius).toFixed(1)}" y1="${base.toFixed(1)}"`
+                + ` x2="${startX.toFixed(1)}" y2="${base.toFixed(1)}"`
+                + ` stroke="${colour}" stroke-width="2" stroke-dasharray="6 4"`
+                + ` opacity="0.8" stroke-linecap="round"/>`);
+            }
+            const hours = Math.max(0, (window.end - climbFrom) / 3600000);
+            const climb = Math.min(100, climbRate * hours);
+            const xClimb = x(climbFrom + (climb / climbRate) * 3600000);
+            if (climb >= 1 && xClimb > startX + 1) {
+              marks.push(`<line x1="${startX.toFixed(1)}" y1="${base.toFixed(1)}"`
                 + ` x2="${Math.min(xClimb, right).toFixed(1)}" y2="${y(climb).toFixed(1)}"`
                 + ` stroke="${colour}" stroke-width="2" stroke-dasharray="6 4"`
                 + ` opacity="0.8" stroke-linecap="round"/>`);
@@ -1249,13 +1355,17 @@ class UsageMeterCard extends HTMLElement {
     let forecast = "";
     let hatch = "";
     let pace = "";
+    // While a higher limit is full the forecast holds flat, then resumes at
+    // this window's pace when that limit renews.
+    const resume = Math.min(Math.max(info.now, info.resume ?? info.now), window.end);
+    const xResume = x(resume);
     const capped = info.projected !== null && projected > yMax;
     let xPlotEnd = xEnd;
     let yPlotEnd = info.projected !== null ? y(projected) : y(info.percent);
     if (capped) {
       const rise = projected - info.percent;
       const fraction = rise > 0 ? (yMax - info.percent) / rise : 1;
-      xPlotEnd = xNow + Math.max(0, Math.min(1, fraction)) * (xEnd - xNow);
+      xPlotEnd = xResume + Math.max(0, Math.min(1, fraction)) * (xEnd - xResume);
       yPlotEnd = y(yMax);
     }
     if (info.projected !== null) {
@@ -1266,11 +1376,22 @@ class UsageMeterCard extends HTMLElement {
       pace = `<line x1="${x(window.start)}" y1="${y(0)}" x2="${xNow}" y2="${y(info.percent)}"
         stroke="var(--line-amber)" stroke-width="1.5"
         stroke-dasharray="3 4" opacity="0.75"/>`;
-      forecast = `<line x1="${xNow}" y1="${y(info.percent)}" x2="${xPlotEnd.toFixed(1)}" y2="${yPlotEnd.toFixed(1)}"
-        stroke="var(--line-amber)" stroke-width="2" stroke-linecap="round"/>`;
+      const flat = resume > info.now + 1000
+        ? `<line x1="${xNow}" y1="${y(info.percent)}" x2="${xResume.toFixed(1)}" y2="${y(info.percent)}"`
+          + ` stroke="var(--line-amber)" stroke-width="2" stroke-linecap="round"/>`
+        : "";
+      const rise = xPlotEnd > xResume + 1
+        ? `<line x1="${xResume.toFixed(1)}" y1="${y(info.percent)}" x2="${xPlotEnd.toFixed(1)}" y2="${yPlotEnd.toFixed(1)}"`
+          + ` stroke="var(--line-amber)" stroke-width="2" stroke-linecap="round"/>`
+        : "";
+      forecast = flat + rise;
       // A faint wash under the stripes: on its own the hatch read lighter than
       // the solid green and orange areas around it.
-      const hatchPoints = `${xNow.toFixed(1)},${y(info.percent).toFixed(1)} `
+      const hatchEdge = resume > info.now + 1000
+        ? `${xNow.toFixed(1)},${y(info.percent).toFixed(1)} `
+          + `${xResume.toFixed(1)},${y(info.percent).toFixed(1)} `
+        : `${xNow.toFixed(1)},${y(info.percent).toFixed(1)} `;
+      const hatchPoints = hatchEdge
         + `${xPlotEnd.toFixed(1)},${yPlotEnd.toFixed(1)} `
         + `${xPlotEnd.toFixed(1)},${y(0).toFixed(1)} ${xNow.toFixed(1)},${y(0).toFixed(1)}`;
       hatch = `<polygon points="${hatchPoints}" fill="var(--line-amber)" fill-opacity="0.05"/>
@@ -1287,7 +1408,7 @@ class UsageMeterCard extends HTMLElement {
       const rise = projected - info.percent;
       const fraction = rise > 0 ? (100 - info.percent) / rise : 1;
       xCross = Math.min(
-        xNow + Math.max(0, Math.min(1, fraction)) * (xEnd - xNow),
+        xResume + Math.max(0, Math.min(1, fraction)) * (xEnd - xResume),
         xPlotEnd,
       );
     }
@@ -1434,6 +1555,11 @@ class UsageMeterCardEditor extends HTMLElement {
         selector: { text: {} },
         label: `Label for ${item.entity}`,
       })),
+      ...series.map((item) => ({
+        name: `block__${item.entity}`,
+        selector: { entity: { domain: "sensor" } },
+        label: `Blocked by ${item.entity}`,
+      })),
       { name: "title", selector: { text: {} } },
       { name: "subtitle", selector: { text: {} } },
     ];
@@ -1449,6 +1575,7 @@ class UsageMeterCardEditor extends HTMLElement {
       data[`label__${item.entity}`] = this._config.names?.[item.entity]
         || this._config.series?.[index]?.name
         || "";
+      data[`block__${item.entity}`] = this._config.blocked_by?.[item.entity] || "";
       if (state?.attributes?.friendly_name) {
         data[`__friendly__${item.entity}`] = state.attributes.friendly_name;
       }
@@ -1462,6 +1589,7 @@ class UsageMeterCardEditor extends HTMLElement {
           const friendly = this._hass?.states?.[entity]?.attributes?.friendly_name;
           return friendly ? `Label for ${friendly}` : "Label";
         }
+        if (field.name?.startsWith("block__")) return "Blocked by (optional)";
         const swipe = this._config?.layout === "swipe";
         return ({
           entity: swipe ? "First source" : "Primary usage sensor",
@@ -1473,7 +1601,9 @@ class UsageMeterCardEditor extends HTMLElement {
       };
       this._form.computeHelper = (field) => (field.name === "layout"
         ? "With more than one source: one combined chart, or one source per page."
-        : undefined);
+        : field.name?.startsWith("block__")
+          ? "A limit that keeps this series flat while it is at 100 %, e.g. the monthly limit for a weekly series."
+          : undefined);
       this._form.addEventListener("value-changed", (event) => this._changed(event));
       this.appendChild(this._form);
     }
@@ -1485,12 +1615,19 @@ class UsageMeterCardEditor extends HTMLElement {
   _changed(event) {
     const value = { ...event.detail.value };
     const names = {};
+    const blocked_by = {};
     for (const key of Object.keys(value)) {
-      if (!key.startsWith("label__")) continue;
-      const entity = key.slice("label__".length);
-      const label = String(value[key] || "").trim();
-      if (label) names[entity] = label;
-      delete value[key];
+      if (key.startsWith("label__")) {
+        const entity = key.slice("label__".length);
+        const label = String(value[key] || "").trim();
+        if (label) names[entity] = label;
+        delete value[key];
+      } else if (key.startsWith("block__")) {
+        const entity = key.slice("block__".length);
+        const blocker = value[key];
+        if (blocker && blocker !== entity) blocked_by[entity] = blocker;
+        delete value[key];
+      }
     }
     for (const key of Object.keys(value)) {
       if (key.startsWith("__friendly__")) delete value[key];
@@ -1503,6 +1640,7 @@ class UsageMeterCardEditor extends HTMLElement {
       entities,
       layout: value.layout === "swipe" ? "swipe" : "combined",
       names,
+      ...(Object.keys(blocked_by).length ? { blocked_by } : {}),
       title: value.title || "",
       subtitle: value.subtitle || "",
     };

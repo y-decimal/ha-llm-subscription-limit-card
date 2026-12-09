@@ -75,6 +75,28 @@ climbs again at the pace it is averaging now, capped at 100 %. A source already
 at its limit simply holds at that value until its reset. Both are models, like
 the forecast, so they use the same dashed style.
 
+### When a higher limit blocks a series
+
+A monthly allowance caps the weekly and five-hour allowances: while the monthly
+is at 100 %, the shorter windows cannot grow either. Point a series at that
+limit and its forecast becomes a flat hold instead of a climb:
+
+```yaml
+entity: sensor.opencode_go_weekly_usage_2
+entities:
+  - sensor.opencode_backup_weekly_usage
+blocked_by:
+  sensor.opencode_go_weekly_usage_2: sensor.opencode_go_monthly_usage_2
+```
+
+The editor shows a **Blocked by** field under every selected sensor, so this
+needs no YAML. The blocking sensor may live on another card; the card only reads
+its state and its reset. The series is held flat until that reset and then
+resumes at its own pace if its window is still open, and its status line says
+`Blocked until …`. A series that resets before the block lifts drops to zero at
+its own reset, stays at zero until the block lifts, and then climbs. This is a
+model too, drawn dashed like the forecast.
+
 `entities` alone also works — the first entry then becomes primary — which is
 how the dashboard was configured before the editor gained the field.
 
