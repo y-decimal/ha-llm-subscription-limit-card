@@ -1070,7 +1070,11 @@ class UsageMeterCard extends HTMLElement {
    Navigation: a horizontal drag/swipe, the dots, or the left/right arrow keys.
    The first and last pages are hard stops; the dots jump anywhere. */
 const SWIPE_CSS = `
-  :host { display: block; }
+  :host {
+    display: block;
+    --line-usage: #66bb6a;
+    --line-usage: color-mix(in srgb, var(--success-color, #43a047) 75%, white);
+  }
   ha-card { padding: 0; overflow: hidden; }
   .headline { padding: 14px 14px 0; }
   .headline[hidden] { display: none; }
@@ -1232,12 +1236,12 @@ class UsageMeterSwipeCard extends HTMLElement {
       dot.dataset.index = String(index);
       dot.title = labels[index] || item.entity;
       dot.setAttribute("aria-label", `Show ${labels[index] || item.entity}`);
-      if (index > 0) {
-        dot.style.setProperty(
-          "--dot-colour",
-          SERIES_COLOURS[(index - 1) % SERIES_COLOURS.length],
-        );
-      }
+      dot.style.setProperty(
+        "--dot-colour",
+        index === 0
+          ? "var(--line-usage)"
+          : SERIES_COLOURS[(index - 1) % SERIES_COLOURS.length],
+      );
       dot.addEventListener("click", () => this._goTo(index));
       this._dots.appendChild(dot);
     });
