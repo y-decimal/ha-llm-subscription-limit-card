@@ -37,6 +37,9 @@ const CSS = `
   :host {
     display: block;
     height: 100%;
+    /* In a grid row the stretch sets the height; in a view that sizes cards
+       itself (masonry), never shrink below the content. */
+    min-height: fit-content;
     --usage-amber: #e0a800;
     /* One shade lighter than the theme's green / the amber, keeping whatever
        hue the theme uses. The plain hex first is the fallback for browsers
@@ -48,8 +51,8 @@ const CSS = `
   }
   /* Fill the grid cell: a row's shorter cards then stretch to the tallest, and
      the chart takes the extra height rather than leaving a gap at the bottom. */
-  ha-card { padding: 12px 14px 10px; height: 100%; box-sizing: border-box;
-            display: flex; flex-direction: column; }
+  ha-card { padding: 12px 14px 10px; height: 100%; min-height: fit-content;
+            box-sizing: border-box; display: flex; flex-direction: column; }
   .head { font-size: 20px; font-weight: 600; color: var(--primary-text-color); line-height: 1.2; }
   .head .num { font-weight: 600; }
   .sub { margin-top: 2px; font-size: 13px; color: var(--secondary-text-color); }
@@ -1304,11 +1307,12 @@ const SWIPE_CSS = `
   :host {
     display: block;
     height: 100%;
+    min-height: fit-content;
     --line-usage: #66bb6a;
     --line-usage: color-mix(in srgb, var(--success-color, #43a047) 75%, white);
   }
-  ha-card { padding: 0; overflow: hidden; height: 100%; box-sizing: border-box;
-            display: flex; flex-direction: column; }
+  ha-card { padding: 0; overflow: hidden; height: 100%; min-height: fit-content;
+            box-sizing: border-box; display: flex; flex-direction: column; }
   .headline { padding: 14px 14px 0; flex: 0 0 auto; }
   .headline[hidden] { display: none; }
   .headline .title { font-size: 15px; font-weight: 600; color: var(--primary-text-color); }
