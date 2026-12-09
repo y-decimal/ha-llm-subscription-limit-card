@@ -280,4 +280,35 @@ assert.doesNotThrow(() => {
 }, "multi renderer handles a projection above 100 %");
 assert.match(overSvg, /stroke-dasharray="4 4"/, "crossing guide drawn per series");
 
+// The swipe card is registered, clamps at its ends, and shares the label logic.
+const Swipe = registry.get("llm-subscription-limit-swipe-card");
+assert.ok(Swipe, "swipe card element must be registered");
+assert.equal(context.window.customCards[2].type, "llm-subscription-limit-swipe-card");
+assert.equal(Swipe.clamp(-2, 3), 0, "first page is a hard stop");
+assert.equal(Swipe.clamp(7, 3), 2, "last page is a hard stop");
+assert.equal(Swipe.clamp(1, 3), 1);
+assert.equal(
+  JSON.stringify(Card.labelsFor(
+    [{ entity: "sensor.a" }, { entity: "sensor.b" }],
+    { states: {
+      "sensor.a": { attributes: { friendly_name: "OpenCode Go Monthly usage" } },
+      "sensor.b": { attributes: { friendly_name: "OpenCode Backup Monthly usage" } },
+    } },
+  )),
+  '["OpenCode Go","OpenCode Backup"]',
+  "the swipe card uses the same short labels as the multi card",
+);
+
+// Editing a swipe card keeps its own card type.
+const swipeEditor = Object.create(Editor.prototype);
+swipeEditor._config = {
+  type: "custom:llm-subscription-limit-swipe-card",
+  entity: "sensor.a",
+  entities: [],
+};
+const swipeChanges = [];
+swipeEditor.dispatchEvent = (event) => swipeChanges.push(event.detail.config);
+swipeEditor._changed({ detail: { value: { entity: "sensor.a", entities: [], title: "", subtitle: "" } } });
+assert.equal(swipeChanges[0].type, "custom:llm-subscription-limit-swipe-card");
+
 console.log("Card registration and visual form smoke tests passed");
