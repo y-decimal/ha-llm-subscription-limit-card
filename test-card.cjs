@@ -244,6 +244,48 @@ const calm = scaled._svg(
 assert.match(calm, />100%</);
 assert.doesNotMatch(calm, />150%</, "a calm window keeps its own scale");
 
+// The recent-pace line uses only the last tenth of the window, so a change in
+// tempo is visible next to the long-term average forecast.
+const recent = Object.create(Card.prototype);
+recent.shadowRoot = { innerHTML: "", querySelector: stub };
+recent.setConfig({ entity: "sensor.a" });
+const rNow = Date.now();
+const rStart = rNow - 20 * day;
+const rEnd = rNow + 10 * day;
+recent._hass = { states: {
+  "sensor.a": { state: "60", attributes: {
+    window_started_at: new Date(rStart).toISOString(),
+    resets_at: new Date(rEnd).toISOString(),
+  } },
+} };
+recent._points = [
+  [rStart, 0], [rStart + 10 * day, 30], [rStart + 17 * day, 31],
+  [rStart + 18 * day, 33], [rStart + 20 * day, 60],
+];
+recent._pointsSource = "history";
+recent.clientWidth = 700;
+const rWindow = recent._windowFor("sensor.a");
+const rInfo = recent._projectionFor("sensor.a", rWindow);
+assert.ok(rInfo.projected < 100, "the long-term forecast is calmer than the recent burst");
+const rRecent = recent._recentForecast(rWindow, rInfo);
+assert.ok(rRecent, "a recent pace is available");
+assert.ok(Math.abs(rRecent.rate * 24 - 9.7) < 0.1, "the last three of thirty days set the recent rate");
+assert.ok(rRecent.projected > rInfo.projected, "the recent projection is steeper than the forecast");
+assert.equal(recent._recentForecast(rWindow, { ...rInfo, blockedUntil: rNow + day }), null,
+  "a blocked series has no recent projection");
+recent._points = [[rStart + 20 * day, 60]];
+assert.equal(recent._recentForecast(rWindow, rInfo), null, "one recent point is not a pace");
+recent._points = [
+  [rStart, 0], [rStart + 10 * day, 30], [rStart + 17 * day, 31],
+  [rStart + 18 * day, 33], [rStart + 20 * day, 60],
+];
+const recentSvg = recent._svg(rInfo, { start: rStart, end: rEnd });
+assert.match(recentSvg, /class="recent"/, "the recent projection is drawn as its own dashed line");
+assert.match(recentSvg, /class="recent"[^>]*y2="12\.0"/, "the recent line stops at the capped axis");
+recent._points = [[rStart + 20 * day, 60]];
+assert.doesNotMatch(recent._svg(rInfo, { start: rStart, end: rEnd }), /class="recent"/,
+  "no line without a recent window of data");
+
 // The axis spans every source: earliest start, latest reset.
 const axis = Object.create(Card.prototype);
 axis.shadowRoot = { innerHTML: "", querySelector: stub };
@@ -282,7 +324,7 @@ const over = Object.create(Card.prototype);
 over.shadowRoot = { innerHTML: "", querySelector: stub };
 over.setConfig({ entity: "sensor.a", entities: ["sensor.b"] });
 over._hass = { states: {
-  "sensor.a": { state: "90", attributes: { window_started_at: new Date(mstart).toISOString(), resets_at: new Date(mend).toISOString() } },
+  "sensor.a": { state: "90", attributes: { window_started_at: new Date(mstart).toISOString(), resets_at: new Date(mend).toISOString(), projected_percent: 115 } },
   "sensor.b": { state: "11", attributes: { window_started_at: new Date(mstart).toISOString(), resets_at: new Date(mend).toISOString() } },
 } };
 over._points = [[mstart, 0], [mstart + 6 * day, 90]];

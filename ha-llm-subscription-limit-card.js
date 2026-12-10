@@ -32,6 +32,10 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
 // month says nothing about the month, and the extrapolation reads as an alarm.
 const EARLY_FRACTION = 0.10;
 
+// The recent-pace projection uses only the last tenth of the window, so a
+// change in tempo shows up next to the long-term average forecast.
+const RECENT_FRACTION = 0.10;
+
 // Extra series colours; the primary keeps the theme's usage green.
 const SERIES_COLOURS = ["#1e88e5", "#8e24aa", "#f4511e", "#00897b", "#d81b60", "#6d4c41"];
 
@@ -72,6 +76,11 @@ const CSS = `
      out of flow so its drawn height cannot feed back into the flex basis. */
   .chart { position: relative; flex: 1 1 auto; min-height: 230px; margin-top: 6px; }
   .chart svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+  /* The recent-pace projection: a second model line in the series' own colour,
+     heavy and dotted so it stays distinct from the solid long-term forecast. */
+  .recent { stroke: var(--recent-colour, var(--line-usage)); stroke-width: 3;
+            stroke-dasharray: var(--recent-dash, 1 6); stroke-linecap: round;
+            opacity: .9; }
   .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
           margin-top: 6px; font-size: 13px; color: var(--secondary-text-color); }
   .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
@@ -86,6 +95,8 @@ const CSS = `
   .legend .item.series[hidden] { display: none; }
   .legend .item.series .value { color: var(--primary-text-color); font-weight: 600; }
   .pill.forecast { background: var(--line-amber); }
+  .pill.recent { width: 13px; height: 0; border-top: 3px dotted var(--recent-colour, var(--line-usage));
+                 border-radius: 0; }
   .pill.limit { background: var(--secondary-text-color); opacity: .7; }
   .empty { padding: 18px 4px; color: var(--secondary-text-color); font-size: 14px; }
 `;
@@ -520,6 +531,45 @@ class UsageMeterCard extends HTMLElement {
       .filter(([t, v]) => Number.isFinite(t) && Number.isFinite(v) && t > start && t <= end);
   }
 
+  /* A short-window pace from the last tenth of the window, for the second
+     projection. Returns null when there is no forecast, the series is blocked,
+     or the recent slice has too little recorded data. */
+  _recentForecast(window, info) {
+    if (!window || !info || info.projected === null || info.blockedUntil) return null;
+    const from = Math.max(
+      window.start,
+      info.now - (window.end - window.start) * RECENT_FRACTION,
+    );
+    let points = (this._points || [])
+      .filter(([t, v]) => Number.isFinite(t) && Number.isFinite(v)
+        && t >= window.start && t <= info.now);
+    if (window.end - window.start > 2 * 86400000) points = this._dailyPoints(points);
+    if (points.length && points[points.length - 1][0] < info.now) {
+      points = [...points, [info.now, info.percent]];
+    }
+    if (points.length < 2) return null;
+    // A minute of grace keeps a bucket that sits exactly on the cutoff from
+    // being dropped by a few milliseconds, which would shorten the window by a
+    // whole day for daily data.
+    const cutoff = from - 60 * 1000;
+    const index = points.findIndex(([t]) => t >= cutoff);
+    const recent = points.slice(index >= 0 ? index : Math.max(0, points.length - 2));
+    if (recent.length < 2) return null;
+    const first = recent[0];
+    const last = recent[recent.length - 1];
+    const hours = (last[0] - first[0]) / 3600000;
+    if (!(hours > 0)) return null;
+    const rate = (last[1] - first[1]) / hours;
+    if (!isFinite(rate)) return null;
+    const remaining = Math.max(0, (window.end - info.now) / 3600000);
+    return {
+      rate,
+      projected: Math.max(0, info.percent + rate * remaining),
+      from,
+      spanHours: hours,
+    };
+  }
+
   /* ---------- rendering ---------- */
 
   /* The status sentence, shared by the single and multi renderers. */
@@ -649,6 +699,7 @@ class UsageMeterCard extends HTMLElement {
     const refs = this._ensureDom();
     const labels = this._labels();
     const multi = this.config.series.length > 1;
+    const recent = !multi && info ? this._recentForecast(ownWindow, info) : null;
     refs.title.textContent = title;
     // In multi mode a single big number would claim to speak for every account.
     refs.num.textContent = multi ? "" : `${percent}${unit}`;
@@ -686,14 +737,20 @@ class UsageMeterCard extends HTMLElement {
       }).join("<span class=\"sep\"> · </span>");
       refs.rate.hidden = !refs.rate.textContent;
     } else {
-      refs.rate.textContent =
-        ratePerDay !== null && isFinite(ratePerDay) && !(info && (info.early || info.reached || info.short))
-          ? `Averaging ${Math.round(ratePerDay * 10) / 10} % a day`
-          : "";
+      const parts = [];
+      if (ratePerDay !== null && isFinite(ratePerDay)
+          && !(info && (info.early || info.reached || info.short))) {
+        parts.push(`Averaging ${Math.round(ratePerDay * 10) / 10} % a day`);
+      }
+      if (recent) {
+        parts.push(`Recent ${Math.round(recent.rate * 240) / 10} % a day`);
+      }
+      refs.rate.textContent = parts.join(" · ");
       refs.rate.hidden = !refs.rate.textContent;
     }
     // No forecast series means no legend entry for it either.
     refs.legendForecast.hidden = !(info && info.projected !== null);
+    refs.legendRecent.hidden = !recent;
     refs.legendEstimated.hidden = !(window && info && this._estimatedHistory(window, info.now).length);
     // In multi mode the status rows already carry the name, value and pace, so
     // the legend below would only repeat them.
@@ -755,6 +812,7 @@ class UsageMeterCard extends HTMLElement {
             <span class="series-items"></span>
             <span class="item estimated" hidden><span class="pill estimated"></span>Estimated history</span>
             <span class="item forecast"><span class="pill forecast"></span>Forecast</span>
+            <span class="item recent" hidden><span class="pill recent"></span>Recent pace</span>
             <span class="item"><span class="pill limit"></span>Limit</span>
           </span>
         </div>
@@ -769,6 +827,7 @@ class UsageMeterCard extends HTMLElement {
       chart: pick(".chart"),
       rate: pick(".rate"),
       legendForecast: pick(".legend .item.forecast"),
+      legendRecent: pick(".legend .item.recent"),
       legendEstimated: pick(".legend .item.estimated"),
       seriesItems: pick(".legend .series-items"),
       legendRow: pick(".legend"),
@@ -1398,6 +1457,23 @@ class UsageMeterCard extends HTMLElement {
         <polygon points="${hatchPoints}" fill="url(#usage-hatch)" opacity="0.55"/>`;
     }
 
+    // A second projection from the last tenth of the window, so the current
+    // tempo can be compared with the long-term average forecast.
+    let recentLine = "";
+    const recent = this._recentForecast(window, info);
+    if (recent) {
+      const rise = recent.projected - info.percent;
+      let xRecentEnd = xEnd;
+      let yRecentEnd = y(recent.projected);
+      if (recent.projected > yMax) {
+        const fraction = rise > 0 ? (yMax - info.percent) / rise : 1;
+        xRecentEnd = xNow + Math.max(0, Math.min(1, fraction)) * (xEnd - xNow);
+        yRecentEnd = y(yMax);
+      }
+      recentLine = `<line class="recent" x1="${xNow.toFixed(1)}" y1="${y(info.percent).toFixed(1)}"`
+        + ` x2="${xRecentEnd.toFixed(1)}" y2="${yRecentEnd.toFixed(1)}"/>`;
+    }
+
     // The part of the forecast that sits above the allowance: the usage that
     // would happen after the limit is hit, shaded darker between the curve and
     // the 100 % line.
@@ -1460,6 +1536,7 @@ class UsageMeterCard extends HTMLElement {
       ${hatch}
       ${pace}
       ${forecast}
+      ${recentLine}
       ${overLimit}
       ${estimateLine}
       ${this._extraSeriesSvg(x, y, window)}

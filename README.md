@@ -40,6 +40,15 @@ history or statistics. No estimate is drawn without a recorded point.
 For hourly statistics, gaps shorter than one hour cannot be distinguished from
 bucket alignment and are not estimated; raw history uses a five-minute cutoff.
 
+A single-source card also draws a **Recent pace** line: a heavy dotted line in
+the series' own colour, projected from the current value at the pace of the last
+tenth of the window. The solid amber forecast remains the long-term average. The
+two together show whether usage is currently faster or slower than the average;
+the footer states both (`Averaging 3 % a day · Recent 9.7 % a day`) and the
+legend names the dotted line. It is drawn only when there is a forecast, so a
+window that just opened, a five-hour window, a blocked series and one already at
+its limit show none. Like the forecast, it is a model and not provider data.
+
 ## Several accounts on one chart
 
 Pick the account in **Primary usage sensor** and add others under **Also show**
