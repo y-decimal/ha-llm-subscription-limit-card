@@ -543,7 +543,6 @@ class UsageMeterCard extends HTMLElement {
     let points = (this._points || [])
       .filter(([t, v]) => Number.isFinite(t) && Number.isFinite(v)
         && t >= window.start && t <= info.now);
-    if (window.end - window.start > 2 * 86400000) points = this._dailyPoints(points);
     if (points.length && points[points.length - 1][0] < info.now) {
       points = [...points, [info.now, info.percent]];
     }
