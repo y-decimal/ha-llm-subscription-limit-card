@@ -42,8 +42,12 @@ bucket alignment and are not estimated; raw history uses a five-minute cutoff.
 
 A single-source card also draws a **Recent pace** line: a heavy dotted line in
 the series' own colour, projected from the current value at the pace of the last
-tenth of the window. The solid amber forecast remains the long-term average. The
-two together show whether usage is currently faster or slower than the average;
+tenth of the window. A window that is younger than its own tenth would only
+measure its whole elapsed time, which is the average again, so the slice is
+capped at the last quarter of the time elapsed — the monthly backup card, ten
+percent into its 31-day window, uses about 20 hours instead of 3 days. The solid
+amber forecast remains the long-term average. The two together show whether
+usage is currently faster or slower than the average;
 the footer states both (`Averaging 3 % a day · Recent 9.7 % a day`) and the
 legend names the dotted line. It is drawn only when there is a forecast, so a
 window that just opened, a five-hour window, a blocked series and one already at

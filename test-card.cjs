@@ -286,6 +286,32 @@ recent._points = [[rStart + 20 * day, 60]];
 assert.doesNotMatch(recent._svg(rInfo, { start: rStart, end: rEnd }), /class="recent"/,
   "no line without a recent window of data");
 
+// A young window has no recent slice of its own: its tenth would cover almost
+// all of the elapsed time and just restate the average, so the slice is capped
+// at a quarter of the time elapsed.
+const young = Object.create(Card.prototype);
+young.shadowRoot = { innerHTML: "", querySelector: stub };
+young.setConfig({ entity: "sensor.a" });
+const yNow = Date.now();
+const yStart = yNow - 4 * day;
+const yEnd = yStart + 31 * day;
+young._hass = { states: { "sensor.a": { state: "44", attributes: {
+  window_started_at: new Date(yStart).toISOString(),
+  resets_at: new Date(yEnd).toISOString(),
+} } } };
+young._points = [
+  [yStart, 0], [yStart + 2 * day, 10], [yStart + 3.5 * day, 20], [yNow, 44],
+];
+young._pointsSource = "history";
+const yWindow = young._windowFor("sensor.a");
+const yInfo = young._projectionFor("sensor.a", yWindow);
+const yRecent = young._recentForecast(yWindow, yInfo);
+assert.ok(yRecent, "a young window still has a recent pace");
+assert.ok(Math.abs(yRecent.rate * 24 - 48) < 0.5,
+  "a young window measures a quarter of its elapsed time, not its whole history");
+assert.ok(yRecent.from >= yStart + 3 * day,
+  "the slice starts in the last quarter of the elapsed window");
+
 // The axis spans every source: earliest start, latest reset.
 const axis = Object.create(Card.prototype);
 axis.shadowRoot = { innerHTML: "", querySelector: stub };
