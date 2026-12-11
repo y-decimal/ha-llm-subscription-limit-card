@@ -169,10 +169,12 @@ there is no privileged source. Each page is titled with its short label
 
 Drag or swipe horizontally, click a dot, or focus the chart and use the left and
 right arrow keys. The first and last page are hard stops, and the dots jump
-directly to any source. A single configured source ignores the layout and shows
-the normal one-source card with no dots. Each source keeps the colour it has on
-the combined chart (green, blue, …), so the same account is recognisable in both
-layouts.
+directly to any source. The page you leave the card on is remembered per browser
+and per set of sources, so closing the dashboard and opening it again returns to
+that account instead of the first one; another device keeps its own page. A
+single configured source ignores the layout and shows the normal one-source card
+with no dots. Each source keeps the colour it has on the combined chart (green,
+blue, …), so the same account is recognisable in both layouts.
 
 This is a new card type (`custom:llm-subscription-limit-card`), distinct from
 the older local `custom:usage-meter-card`, so existing dashboards remain

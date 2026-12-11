@@ -149,6 +149,34 @@ class UsageMeterCard extends HTMLElement {
     return Math.max(0, Math.min(total - 1, index));
   }
 
+  /* The swipe card remembers which page it was last left on, per browser and
+     per set of series, so closing the dashboard and coming back returns to the
+     same account. It is deliberately local: another device keeps its own page. */
+  _pageKey() {
+    return `llm-subscription-limit-card:page:${(this.config?.entities || []).join(",")}`;
+  }
+
+  _savedPage() {
+    try {
+      if (typeof localStorage === "undefined") return -1;
+      const value = Number(localStorage.getItem(this._pageKey()));
+      return Number.isInteger(value) && value >= 0 ? value : -1;
+    } catch (error) {
+      // Private mode or blocked storage simply forgets the page.
+      return -1;
+    }
+  }
+
+  _savePage() {
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(this._pageKey(), String(this._swipeActive));
+      }
+    } catch (error) {
+      // Not being able to remember is harmless.
+    }
+  }
+
   setConfig(config) {
     if (!config) {
       throw new Error("llm-subscription-limit-card: configuration is required");
@@ -189,8 +217,11 @@ class UsageMeterCard extends HTMLElement {
     this._swipePointer = null;
     this._swipeDragging = false;
     const remembered = previousSwipe ? this.config.entities.indexOf(previousSwipe) : -1;
+    // A newly created element (dashboard reload) reopens on the page this
+    // browser was left on; a live re-config keeps the page it is showing.
+    const saved = remembered >= 0 ? -1 : this._savedPage();
     this._swipeActive = UsageMeterCard.clamp(
-      remembered >= 0 ? remembered : 0,
+      remembered >= 0 ? remembered : (saved >= 0 ? saved : 0),
       series.length,
     );
     this._render();
@@ -951,6 +982,7 @@ class UsageMeterCard extends HTMLElement {
   _goToSwipe(index, animate = true) {
     if (!this._swipePages.length) return;
     this._swipeActive = UsageMeterCard.clamp(index, this._swipePages.length);
+    this._savePage();
     this._swipeTrack.classList.toggle("animate", Boolean(animate));
     this._swipeTrack.style.transform = `translateX(${-this._swipeActive * 100}%)`;
     this._swipePages.forEach((item, pageIndex) => {

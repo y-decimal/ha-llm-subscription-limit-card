@@ -535,4 +535,27 @@ assert.equal(registry.has("llm-subscription-limit-swipe-card"), false,
   "the swipe layout is not a second card element");
 assert.equal(context.window.customCards.length, 2);
 
+// A swipe card remembers its page per browser and per set of series.
+const store = new Map();
+context.localStorage = {
+  getItem: (key) => (store.has(key) ? store.get(key) : null),
+  setItem: (key, value) => store.set(key, String(value)),
+};
+const swipeCard = Object.create(Card.prototype);
+swipeCard.shadowRoot = { innerHTML: "", querySelector: stub };
+swipeCard._render = () => {};
+swipeCard.setConfig({ entities: ["sensor.a", "sensor.b", "sensor.c"], layout: "swipe" });
+assert.equal(swipeCard._swipeActive, 0, "a fresh card starts on the first page");
+swipeCard._swipeActive = 2;
+swipeCard._savePage();
+const restored = Object.create(Card.prototype);
+restored.shadowRoot = { innerHTML: "", querySelector: stub };
+restored._render = () => {};
+restored.setConfig({ entities: ["sensor.a", "sensor.b", "sensor.c"], layout: "swipe" });
+assert.equal(restored._swipeActive, 2, "a reopened card returns to the last page");
+restored.setConfig({ entities: ["sensor.c", "sensor.b", "sensor.a"], layout: "swipe" });
+assert.equal(restored._swipeActive, 0, "a different set of series keeps its own page");
+delete context.localStorage;
+assert.equal(restored._savedPage(), -1, "without storage the card starts on page one");
+
 console.log("Card registration and visual form smoke tests passed");
