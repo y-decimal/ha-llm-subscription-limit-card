@@ -32,13 +32,9 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
 // month says nothing about the month, and the extrapolation reads as an alarm.
 const EARLY_FRACTION = 0.10;
 
-// The recent-pace projection uses only the last tenth of the window, so a
-// change in tempo shows up next to the long-term average forecast. A window
-// younger than its own tenth would otherwise measure almost all of its elapsed
-// time, which is the average again, so the slice is capped at a quarter of the
-// time actually elapsed.
-const RECENT_FRACTION = 0.10;
-const RECENT_ELAPSED_CAP = 0.25;
+// The recent-pace projection uses the last 24 hours, so "Recent" means the
+// same thing on a weekly, a monthly or any other window.
+const RECENT_MS = 24 * 3600 * 1000;
 
 // Extra series colours; the primary keeps the theme's usage green.
 const SERIES_COLOURS = ["#1e88e5", "#8e24aa", "#f4511e", "#00897b", "#d81b60", "#6d4c41"];
@@ -535,23 +531,13 @@ class UsageMeterCard extends HTMLElement {
       .filter(([t, v]) => Number.isFinite(t) && Number.isFinite(v) && t > start && t <= end);
   }
 
-  /* A short-window pace from the last tenth of the window, for the second
-     projection. A young window's tenth reaches back almost to its start, which
-     would make this the average again, so it is capped at a quarter of the
-     elapsed time. Returns null when there is no forecast, the series is blocked,
-     or the recent slice has too little recorded data. */
+  /* A 24-hour pace for the second projection: the dotted line always covers the
+     same horizon, whether the window is a week or a month. Returns null when
+     there is no forecast, the series is blocked, or the day has too little
+     recorded data. */
   _recentForecast(window, info) {
     if (!window || !info || info.projected === null || info.blockedUntil) return null;
-    const span = window.end - window.start;
-    const elapsed = info.now - window.start;
-    const recentSpan = Math.min(
-      span * RECENT_FRACTION,
-      Math.max(0, elapsed) * RECENT_ELAPSED_CAP,
-    );
-    const from = Math.max(
-      window.start,
-      info.now - recentSpan,
-    );
+    const from = Math.max(window.start, info.now - RECENT_MS);
     let points = (this._points || [])
       .filter(([t, v]) => Number.isFinite(t) && Number.isFinite(v)
         && t >= window.start && t <= info.now);
@@ -560,8 +546,7 @@ class UsageMeterCard extends HTMLElement {
     }
     if (points.length < 2) return null;
     // A minute of grace keeps a bucket that sits exactly on the cutoff from
-    // being dropped by a few milliseconds, which would shorten the window by a
-    // whole day for daily data.
+    // being dropped by a few milliseconds.
     const cutoff = from - 60 * 1000;
     const index = points.findIndex(([t]) => t >= cutoff);
     const recent = points.slice(index >= 0 ? index : Math.max(0, points.length - 2));

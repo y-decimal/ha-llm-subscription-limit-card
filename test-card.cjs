@@ -244,8 +244,8 @@ const calm = scaled._svg(
 assert.match(calm, />100%</);
 assert.doesNotMatch(calm, />150%</, "a calm window keeps its own scale");
 
-// The recent-pace line uses only the last tenth of the window, so a change in
-// tempo is visible next to the long-term average forecast.
+// The recent-pace line always covers the last 24 hours, so a month and a week
+// measure the same horizon instead of a tenth of their own length.
 const recent = Object.create(Card.prototype);
 recent.shadowRoot = { innerHTML: "", querySelector: stub };
 recent.setConfig({ entity: "sensor.a" });
@@ -260,7 +260,7 @@ recent._hass = { states: {
 } };
 recent._points = [
   [rStart, 0], [rStart + 10 * day, 30], [rStart + 17 * day, 31],
-  [rStart + 18 * day, 33], [rStart + 20 * day, 60],
+  [rStart + 19.5 * day, 55], [rStart + 19.9 * day, 58],
 ];
 recent._pointsSource = "history";
 recent.clientWidth = 700;
@@ -269,26 +269,26 @@ const rInfo = recent._projectionFor("sensor.a", rWindow);
 assert.ok(rInfo.projected < 100, "the long-term forecast is calmer than the recent burst");
 const rRecent = recent._recentForecast(rWindow, rInfo);
 assert.ok(rRecent, "a recent pace is available");
-assert.ok(Math.abs(rRecent.rate * 24 - 9.7) < 0.1, "the last three of thirty days set the recent rate");
+assert.ok(Math.abs(rRecent.rate * 24 - 10) < 0.1, "the last day, not the whole window, sets the recent rate");
 assert.ok(rRecent.projected > rInfo.projected, "the recent projection is steeper than the forecast");
 assert.equal(recent._recentForecast(rWindow, { ...rInfo, blockedUntil: rNow + day }), null,
   "a blocked series has no recent projection");
-recent._points = [[rStart + 20 * day, 60]];
-assert.equal(recent._recentForecast(rWindow, rInfo), null, "one recent point is not a pace");
+recent._points = [[rStart + 10 * day, 30]];
+assert.equal(recent._recentForecast(rWindow, rInfo), null,
+  "a single point in the last day is not a pace");
 recent._points = [
   [rStart, 0], [rStart + 10 * day, 30], [rStart + 17 * day, 31],
-  [rStart + 18 * day, 33], [rStart + 20 * day, 60],
+  [rStart + 19.5 * day, 55], [rStart + 19.9 * day, 58],
 ];
 const recentSvg = recent._svg(rInfo, { start: rStart, end: rEnd });
 assert.match(recentSvg, /class="recent"/, "the recent projection is drawn as its own dashed line");
 assert.match(recentSvg, /class="recent"[^>]*y2="12\.0"/, "the recent line stops at the capped axis");
-recent._points = [[rStart + 20 * day, 60]];
+recent._points = [[rStart + 10 * day, 30]];
 assert.doesNotMatch(recent._svg(rInfo, { start: rStart, end: rEnd }), /class="recent"/,
   "no line without a recent window of data");
 
-// A young window has no recent slice of its own: its tenth would cover almost
-// all of the elapsed time and just restate the average, so the slice is capped
-// at a quarter of the time elapsed.
+// A young window measured a tenth of itself before v0.9.3, which on a month
+// was the whole elapsed time; the fixed day makes it independent of window age.
 const young = Object.create(Card.prototype);
 young.shadowRoot = { innerHTML: "", querySelector: stub };
 young.setConfig({ entity: "sensor.a" });
@@ -308,9 +308,9 @@ const yInfo = young._projectionFor("sensor.a", yWindow);
 const yRecent = young._recentForecast(yWindow, yInfo);
 assert.ok(yRecent, "a young window still has a recent pace");
 assert.ok(Math.abs(yRecent.rate * 24 - 48) < 0.5,
-  "a young window measures a quarter of its elapsed time, not its whole history");
-assert.ok(yRecent.from >= yStart + 3 * day,
-  "the slice starts in the last quarter of the elapsed window");
+  "a young window measures its last day, not its whole history");
+assert.ok(Math.abs(yRecent.from - (yNow - day)) < 5000,
+  "the slice starts a day back even when the window is four days old");
 
 // The axis spans every source: earliest start, latest reset.
 const axis = Object.create(Card.prototype);
